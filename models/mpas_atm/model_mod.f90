@@ -1149,7 +1149,9 @@ integer  :: num_variables
 integer  :: i, j
 integer(i8), allocatable :: var_list(:)
 
-interf_provided = .true.
+interf_provided = .false.
+
+return
 
 num_variables = get_num_variables(anl_domid)
 
@@ -4470,6 +4472,10 @@ where (istatus == 0)
 
 endwhere
 
+if(istatus(1) /= 0) then
+   write(*, *) 'TK'
+   stop
+endif
 
 end function theta_to_tk
 
