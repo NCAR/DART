@@ -802,8 +802,8 @@ select case (qty)
       tvars(3) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
 
       call compute_scalar_with_barycentric(state_handle, ens_size, location, 3, tvars, values, istatus)
+      ! Removed change of error to TK to pass through things from barycentric computation
       if (fails(istatus)) then
-         istatus = TK_COMPUTATION_ERROR
          return ! early return to not pass nonsense values to theta_to_tk
       endif
       ! convert pot_temp, density, vapor mixing ratio into sensible temperature
