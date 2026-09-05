@@ -2193,7 +2193,9 @@ endif
      if (at_surf .and. do_norm) then
         zout = 0.0_r8  
         istatus(:) = 0
-        return
+        ! Need to break out of the select, exit doesn't work until past F2008
+        ! Could be reformulated by restructuring the if statement sequence
+        goto 101
      endif
 
      ivars(1) = get_varid_from_kind(anl_domid, QTY_POTENTIAL_TEMPERATURE)
@@ -2258,6 +2260,7 @@ endif
 end select   ! outgoing vert type
 
 ! Returned location
+101 continue
 do e = 1, ens_size
    if(istatus(e) == 0) then
       location(e) = set_location(llv_loc(1, e), llv_loc(2, e), zout(e), ztypeout)
@@ -4492,11 +4495,6 @@ where (istatus == 0)
    endwhere
 
 endwhere
-
-if(istatus(1) /= 0) then
-   write(*, *) 'TK'
-   stop
-endif
 
 end function theta_to_tk
 
