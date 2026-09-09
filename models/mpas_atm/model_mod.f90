@@ -2023,8 +2023,7 @@ type(location_type), dimension(ens_size) :: surfloc
 
 real(r8) :: weights(3)
 integer  :: ztypein, i, e, n
-integer  :: c(3), ivars(3), var_id
-logical  :: onHalf
+integer  :: c(3), ivars(3)
 
 istatus = GENERAL_ERROR
 
@@ -2133,32 +2132,12 @@ select case (ztypeout)
          return
       endif
 
-! Fgure out which vertical grid is associated with the observation for consistency with Soyoung
-var_id = get_varid_from_kind(anl_domid, obs_kind)
-if(var_id < 0) then
-   onHalf = .false.
-elseif(get_variable_name(anl_domid, var_id) == 'surface_pressure') then 
-   onHalf = .false.
-elseif(get_dim_name(anl_domid, var_id, 1) == 'nVertLevelsP1') then
-   onHalf = .false.
-else
-   onHalf = .true.
-endif
-
    fdata = 0.0_r8
    do i = 1, n
-
-      if(onHalf) then
-         where (istatus == 0)
-            fdata(i, :) = zGridCenter(k_low(i, :),c(i))*(1.0_r8 - fract(i, :)) + &
-                       zGridCenter(k_up (i, :),c(i))*fract(i, :)
-         end where
-      else
-         where (istatus == 0)
-            fdata(i, :) = zGridFace(k_low(i, :),c(i))*(1.0_r8 - fract(i, :)) + &
-                       zGridFace(k_up (i, :),c(i))*fract(i, :)
-         end where
-      endif
+      where (istatus == 0)
+         fdata(i, :) = zGridCenter(k_low(i, :),c(i))*(1.0_r8 - fract(i, :)) + &
+                    zGridCenter(k_up (i, :),c(i))*fract(i, :)
+      end where
    enddo
 
       ! now have vertically interpolated values at cell centers.
