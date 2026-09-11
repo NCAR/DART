@@ -801,9 +801,9 @@ select case (qty)
       if(surface_obs) then
          ! Just horizontally interpolate the 2m temp field from the model
          tvars(1) = get_varid_from_kind(anl_domid, QTY_2M_TEMPERATURE)
-         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars, values, istatus)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), values(1, :), istatus)
          expected_obs = values(1, :)
-         if (fails(istatus(1:1))) then
+         if (fails(istatus)) then
             return 
          endif
       else
