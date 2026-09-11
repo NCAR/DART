@@ -781,20 +781,40 @@ endif
 select case (qty)
 
    case (QTY_U_WIND_COMPONENT)
-      if (use_u_for_wind .and. has_edge_u) then
-         call compute_u_with_rbf(state_handle, ens_size, location, .TRUE., expected_obs, istatus)
+      if(surface_obs) then
+         ! Just horizontally interpolate the 10m wind field from the model
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_10M_U_WIND_COMPONENT)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), values(1, :), istatus)
+         expected_obs = values(1, :)
+         if (fails(istatus)) then
+            return 
+         endif
       else
-         tvars(1) = get_varid_from_kind(anl_domid, qty)
-         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+         if (use_u_for_wind .and. has_edge_u) then
+            call compute_u_with_rbf(state_handle, ens_size, location, .TRUE., expected_obs, istatus)
+         else
+            tvars(1) = get_varid_from_kind(anl_domid, qty)
+            call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+         endif
       endif
       
    case (QTY_V_WIND_COMPONENT)
+      if(surface_obs) then
+         ! Just horizontally interpolate the 10m wind field from the model
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_10M_V_WIND_COMPONENT)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), values(1, :), istatus)
+         expected_obs = values(1, :)
+         if (fails(istatus)) then
+            return 
+         endif
+      else
       if (use_u_for_wind .and. has_edge_u) then
          call compute_u_with_rbf(state_handle, ens_size, location, .FALSE., expected_obs, istatus)
       else
          tvars(1) = get_varid_from_kind(anl_domid, qty)
          call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
       endif
+   endif
 
    case (QTY_TEMPERATURE) 
      
