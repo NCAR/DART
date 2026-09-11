@@ -775,6 +775,8 @@ if (highest_obs_pressure_mb > 0.0) then
 endif
 
 ! HK @todo 2M temp, 10M winds. #768
+! JLA: 2M temp is done
+
 
 select case (qty)
 
@@ -795,19 +797,30 @@ select case (qty)
       endif
 
    case (QTY_TEMPERATURE) 
-      ! need to get potential temp, pressure, qv here, but can
-      ! use same weights, so push all three types into the subroutine.
-      tvars(1) = get_varid_from_kind(anl_domid, QTY_POTENTIAL_TEMPERATURE)
-      tvars(2) = get_varid_from_kind(anl_domid, QTY_DENSITY)
-      tvars(3) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
-
+     
+      if(surface_obs) then
+         ! Just horizontally interpolate the 2m temp field from the model
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_2M_TEMPERATURE)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars, values, istatus)
+         expected_obs = values(1, :)
+         if (fails(istatus(1:1))) then
+            return 
+         endif
+      else
+         ! need to get potential temp, pressure, qv here, but can
+         ! use same weights, so push all three types into the subroutine.
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_POTENTIAL_TEMPERATURE)
+         tvars(2) = get_varid_from_kind(anl_domid, QTY_DENSITY)
+         tvars(3) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
+   
       call compute_scalar_with_barycentric(state_handle, ens_size, location, 3, tvars, values, istatus)
-      ! Removed change of error to TK to pass through things from barycentric computation
-      if (fails(istatus)) then
-         return ! early return to not pass nonsense values to theta_to_tk
+         ! Removed change of error to TK to pass through things from barycentric computation
+         if (fails(istatus)) then
+            return ! early return to not pass nonsense values to theta_to_tk
+         endif
+         ! convert pot_temp, density, vapor mixing ratio into sensible temperature
+         expected_obs(:) = theta_to_tk(ens_size, values(1, :), values(2, :), values(3, :), istatus) 
       endif
-      ! convert pot_temp, density, vapor mixing ratio into sensible temperature
-      expected_obs(:) = theta_to_tk(ens_size, values(1, :), values(2, :), values(3, :), istatus) 
 
    case (QTY_PRESSURE) 
       call compute_pressure_at_loc(state_handle, ens_size, location, expected_obs, istatus)
