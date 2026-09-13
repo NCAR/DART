@@ -859,7 +859,6 @@ select case (qty)
          QTY_CLOUDWATER_MIXING_RATIO, &
          QTY_ICE_MIXING_RATIO, &
          QTY_GRAUPEL_MIXING_RATIO, &
-         QTY_2M_SPECIFIC_HUMIDITY, &
          QTY_RAINWATER_MIXING_RATIO, &
          QTY_SNOW_MIXING_RATIO, &
          QTY_CLOUD_FRACTION  )
@@ -874,19 +873,30 @@ select case (qty)
       if (qty == QTY_CLOUD_FRACTION) expected_obs = min(expected_obs, 1.0_r8)
 
    case(QTY_SPECIFIC_HUMIDITY)
-      tvars(1) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
-      call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+      if(surface_obs) then
+         ! Just horizontally interpolate the 2m specific humidity field from the model
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_2M_SPECIFIC_HUMIDITY)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), values(1, :), istatus)
+         expected_obs = values(1, :)
+         if (fails(istatus)) then
+            return 
+         endif
+      else
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
 
-      ! compute vapor pressure, then: sh = vp / (1.0 + vp)
-      do e = 1, ens_size
-         if (istatus(e) == 0) then
-            if (expected_obs(e) >= 0.0_r8) then
-               expected_obs(e) = expected_obs(e) / (1.0_r8 + expected_obs(e))
-            else
-               expected_obs(e) = 1.0e-12_r8  
-            endif
-         endif 
-      enddo
+         ! JLA: Why are we doing this conversion here? 
+         ! compute vapor pressure, then: sh = vp / (1.0 + vp)
+         do e = 1, ens_size
+            if (istatus(e) == 0) then
+               if (expected_obs(e) >= 0.0_r8) then
+                  expected_obs(e) = expected_obs(e) / (1.0_r8 + expected_obs(e))
+               else
+                  expected_obs(e) = 1.0e-12_r8  
+               endif
+            endif 
+         enddo
+      endif
 
    ! qtys not included in the dart state vector, but static across the ensemble
    case (QTY_SURFACE_ELEVATION)
