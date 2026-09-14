@@ -774,10 +774,6 @@ if (highest_obs_pressure_mb > 0.0) then
    endif
 endif
 
-! HK @todo 2M temp, 10M winds. #768
-! JLA: 2M temp is done
-
-
 select case (qty)
 
    case (QTY_U_WIND_COMPONENT)
@@ -846,6 +842,10 @@ select case (qty)
       call compute_pressure_at_loc(state_handle, ens_size, location, expected_obs, istatus)
       if (fails(istatus)) istatus = PRESSURE_COMPUTATION_ERROR
 
+   case (QTY_SURFACE_PRESSURE)
+      tvars(1) = get_varid_from_kind(anl_domid, QTY_SURFACE_PRESSURE)
+      call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+
    case (QTY_GEOPOTENTIAL_HEIGHT)
       location_tmp = location
       call convert_vert(state_handle, ens_size, location_tmp, QTY_GEOPOTENTIAL_HEIGHT, VERTISHEIGHT, istatus)
@@ -854,9 +854,35 @@ select case (qty)
         if(istatus(e) == 0) expected_obs(e) = query_location(location_tmp(e), 'VLOC')
       enddo
 
+   case(QTY_VAPOR_MIXING_RATIO)
+      if(surface_obs) then
+         ! Compute the surface vapor pressure from 2 meter specific humidity
+         tvars(1) = get_varid_from_kind(anl_domid, QTY_2M_SPECIFIC_HUMIDITY)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+         ! If any of these fail, abandon forward operator
+         if (fails(istatus)) then
+            istatus = QTY_NOT_IN_STATE_VECTOR
+            return
+         endif
+         ! Compute vapor mixing raio: vp = sh / (1 - sh)
+         where(expected_obs >= 0.0_r8)
+            expected_obs = expected_obs / (1.0_r8 - expected_obs)
+         else where
+            expected_obs = 1.0e-12_r8
+         end where
+
+      else
+         tvars(1) = get_varid_from_kind(anl_domid, qty)
+         call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
+         if (fails(istatus)) then
+            istatus = QTY_NOT_IN_STATE_VECTOR
+            return
+         endif
+      endif
+      expected_obs = max(expected_obs, 0.0_r8)
+
    ! Things that cannot be negative
-   case (QTY_VAPOR_MIXING_RATIO, &
-         QTY_CLOUDWATER_MIXING_RATIO, &
+   case (QTY_CLOUDWATER_MIXING_RATIO, &
          QTY_ICE_MIXING_RATIO, &
          QTY_GRAUPEL_MIXING_RATIO, &
          QTY_RAINWATER_MIXING_RATIO, &
