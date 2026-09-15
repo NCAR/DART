@@ -907,6 +907,8 @@ select case (qty)
          if (fails(istatus)) then
             return 
          endif
+         ! Set minimum value for surface specific humidity ot 0
+         expected_obs = max(expected_obs, 0.0_r8)
       else
          tvars(1) = get_varid_from_kind(anl_domid, QTY_VAPOR_MIXING_RATIO)
          call compute_scalar_with_barycentric(state_handle, ens_size, location, 1, tvars(1), expected_obs, istatus)
