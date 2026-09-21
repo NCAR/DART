@@ -43,6 +43,8 @@ use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_get_variable, nc_put_variable, &
                                  nc_close_file, nc_get_variable_size, &
                                  nc_get_variable_info
+
+use direct_netcdf_mod, only    : clamp_variable
                                  
 implicit none
 
@@ -120,6 +122,7 @@ fileloop: do        ! until out of files
 
       call nc_get_variable_size(ncAnlId, get_variable_name(dom_id,i), file_dimlens)
       call nc_get_variable(ncAnlID, get_variable_name(dom_id,i), variable, nc_count=file_dimlens)
+      call clamp_variable(dom_id, i, variable)
       call nc_put_variable(ncBckID, get_variable_name(dom_id,i), variable, nc_count=file_dimlens)
 
       deallocate(variable)
