@@ -37,7 +37,7 @@ use        model_mod, only : static_init_model, &
                              on_boundary_edge, &
                              cell_next_to_boundary_edge, &
                              get_grid_dims
-                             
+
 
 use state_structure_mod, only : get_num_variables, get_domain_size, &
                                 get_variable_name
@@ -48,7 +48,8 @@ use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_get_dimension_size,   &
                                  nc_close_file, &
                                  NF90_MAX_NAME, &
-                                 nc_get_variable, nc_put_variable
+                                 nc_get_variable, nc_put_variable, &
+                                 nc_get_variable_size
 
 implicit none
 
@@ -59,8 +60,8 @@ character(len=*), parameter :: source   = 'models/mpas_atm/update_bc.f90'
 !------------------------------------------------------------------
 character(len=256)  :: update_analysis_file_list = 'filter_in.txt'
 character(len=256)  :: update_boundary_file_list = 'boundary_inout.txt'
-logical             :: lbc_update_from_reconstructed_winds = .true.
-logical             :: lbc_update_winds_from_increments    = .true.
+logical             :: lbc_update_from_reconstructed_winds = .false.
+logical             :: lbc_update_winds_from_increments    = .false.
 
 
 namelist /update_bc_nml/ update_analysis_file_list, update_boundary_file_list, &
@@ -75,6 +76,8 @@ integer               :: ncAnlID, ncBdyID
 integer               :: filenum
 type(time_type)       :: model_time
 type(time_type)       :: state_time
+integer               :: file_dims(3) ! File (nVertLevels, nEdges | nCells, Time)
+integer               :: file_dimlens(3)
 integer :: nCellsA      = -1  ! Total number of cells  in ncAnlID
 integer :: nCellsB      = -1  ! Total number of cells  in ncBdyID
 integer :: nVertLevelsA = -1  ! Total number of levels in ncAnlID
@@ -120,8 +123,8 @@ lbc_variables(4) = 'lbc_rho'
 lbc_variables(5) = 'lbc_theta'
 lbc_variables(6) = 'lbc_u'
 lbc_variables(7) = 'lbc_w'
-lbc_variables(8) = 'lbc_ur'  ! may not be in the file
-lbc_variables(9) = 'lbc_vr'  ! may not be in the file
+!!!lbc_variables(8) = 'lbc_ur'  ! may not be in the file
+!!!lbc_variables(9) = 'lbc_vr'  ! may not be in the file
 
 !----------------------------------------------------------------------
 ! Reads lists of input mpas (prior) and filter (analysis) files 
@@ -188,22 +191,32 @@ fileloop: do        ! until out of files
 
    endif
 
- 
-   ! Update variables except 'u' from the analysis
-   allocate(a_var_data(nVertLevels, nCells))
-   allocate(b_var_data(nVertLevels, nCells))
-   allocate(var_data(nVertLevels, nCells))
 
-   VARLOOP: do i = 1, size(lbc_variables)
+   ! Update variables except 'u' from the analysis
+   ! Need to control the size of this loop given number of fields, no reconstruct
+   !!!VARLOOP: do i = 1, size(lbc_variables) 
+   VARLOOP: do i = 1, 7
       bvarname = lbc_variables(i)
+      ! The input analysis file needs to strip off the "lbc_" from the field name
       avarname = trim(bvarname(5:)) !corresponding field in analysis domain
 
       ! skip edge normal winds
       if (bvarname == 'lbc_u') cycle VARLOOP
 
+      ! Get the size for this variable, number of levels can vary
+      call nc_get_variable_size(ncBdyid, lbc_variables(i), file_dimlens)
+      nVertLevels = file_dimlens(1)
+      nCells = file_dimlens(2)
+
       ! reconstructed cell-center winds have different names in the lbc file.
+      ! This is not currently supported
       if (bvarname == 'lbc_ur') avarname = 'uReconstructZonal'
       if (bvarname == 'lbc_vr') avarname = 'uReconstructMeridional'    
+
+      ! Allocate the space for this variable
+      allocate(a_var_data(nVertLevels, nCells))
+      allocate(b_var_data(nVertLevels, nCells))
+      allocate(var_data(nVertLevels, nCells))
 
       call nc_get_variable(ncAnlID, avarname, a_var_data)
       call nc_get_variable(ncBdyID, bvarname, b_var_data)
@@ -216,17 +229,23 @@ fileloop: do        ! until out of files
 
          weight = get_analysis_weight(cellid) ! 1.0 is interior, 0.0 is exterior boundary
          var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + weight * a_var_data(:, cellid)
- 
+
       enddo CELLS
  
       call nc_put_variable(ncBdyID, bvarname, var_data)
+
+      deallocate(a_var_data, b_var_data, var_data)
   
    enddo VARLOOP
 
-   deallocate(a_var_data, b_var_data, var_data)
 
    ! deal with u edge winds
    if (.not. lbc_update_from_reconstructed_winds) then  ! update u edge winds directly
+
+      ! Get the size for this variable, number of levels can vary
+      call nc_get_variable_size(ncBdyid, 'lbc_u', file_dimlens)
+      nVertLevels = file_dimlens(1)
+      nEdges = file_dimlens(2)
 
       allocate(a_var_data(nVertLevels, nEdges))
       allocate(b_var_data(nVertLevels, nEdges))
@@ -247,6 +266,8 @@ fileloop: do        ! until out of files
       enddo EDGES
   
       call nc_put_variable(ncBdyID, 'lbc_u', var_data)
+
+      deallocate(a_var_data, b_var_data, var_data)
 
    else ! update u edge winds from reconstructed winds
 
