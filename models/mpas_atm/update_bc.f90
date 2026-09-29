@@ -91,7 +91,7 @@ logical :: lbc_file_has_reconstructed_winds  ! HK @todo may always be false
 character(len=NF90_MAX_NAME), dimension(9) :: lbc_variables
 real(r8), allocatable, dimension(:,:) :: lbc_u, lbc_ucell, lbc_vcell, inc_lbc_ucell, inc_lbc_vcell
 real(r8), allocatable, dimension(:,:) :: old_lbc_ucell, old_lbc_vcell, delta_u
-real(r8), allocatable, dimension(:,:) :: a_var_data, b_var_data, var_data
+real(r8), allocatable, dimension(:,:) :: a_var_data, b_var_data
 real(r8) :: weight
 
 
@@ -211,7 +211,6 @@ fileloop: do        ! until out of files
       ! Allocate the space for this variable; THIS IS A LOT OF ALLOC/DEALLOC
       allocate(a_var_data(nVertLevels, nCells))
       allocate(b_var_data(nVertLevels, nCells))
-      allocate(var_data(nVertLevels, nCells))
 
       call nc_get_variable(ncAnlID, avarname, a_var_data)
       call nc_get_variable(ncBdyID, bvarname, b_var_data)
@@ -219,17 +218,14 @@ fileloop: do        ! until out of files
       ! for each cell in the grid, find the analysis in the
       ! boundary region and blend them with prior lbc values.
       CELLS: do cellid = 1, nCells
-
-         !!!if (.not. on_boundary_cell(cellid)) cycle CELLS
-
          weight = get_analysis_weight(cellid) ! 1.0 is interior, 0.0 is exterior boundary
-         var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + weight * a_var_data(:, cellid)
- 
+         b_var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + &
+            weight * a_var_data(:, cellid)
       enddo CELLS
  
-      call nc_put_variable(ncBdyID, bvarname, var_data)
+      call nc_put_variable(ncBdyID, bvarname, b_var_data)
 
-      deallocate(a_var_data, b_var_data, var_data)
+      deallocate(a_var_data, b_var_data)
   
    enddo VARLOOP
 
@@ -244,7 +240,6 @@ fileloop: do        ! until out of files
 
       allocate(a_var_data(nVertLevels, nEdges))
       allocate(b_var_data(nVertLevels, nEdges))
-      allocate(var_data(nVertLevels, nEdges))
 
       call nc_get_variable(ncAnlID, 'u', a_var_data)      ! analysis edge winds
       call nc_get_variable(ncBdyID, 'lbc_u', b_var_data)  ! prior edge winds in the lbc file
@@ -252,17 +247,14 @@ fileloop: do        ! until out of files
      ! for each edge in the grid, find the ones which are in the
      ! boundary region and blend their values.
       EDGES: do edgeid = 1, nEdges
-  
-        !!!if (.not. on_boundary_edge(edgeid)) cycle EDGES
-  
-        weight = get_analysis_weight(edgeid, .false.) ! 1.0 is interior, 0.0 is exterior boundary
-        var_data(:, edgeid) = (1.0_r8 - weight) * b_var_data(:,edgeid) + weight * a_var_data(:,edgeid)
-  
+         weight = get_analysis_weight(edgeid, .false.) ! 1.0 is interior, 0.0 is exterior boundary
+         b_var_data(:, edgeid) = (1.0_r8 - weight) * b_var_data(:,edgeid) + &
+            weight * a_var_data(:,edgeid)
       enddo EDGES
   
-      call nc_put_variable(ncBdyID, 'lbc_u', var_data)
+      call nc_put_variable(ncBdyID, 'lbc_u', b_var_data)
 
-      deallocate(a_var_data, b_var_data, var_data)
+      deallocate(a_var_data, b_var_data)
 
    else ! update u edge winds from reconstructed winds
 
