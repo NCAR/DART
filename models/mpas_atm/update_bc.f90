@@ -37,12 +37,7 @@ use        model_mod, only : static_init_model, &
                              on_boundary_edge, &
                              cell_next_to_boundary_edge, &
                              get_grid_dims
-
-
-use state_structure_mod, only : get_num_variables, get_domain_size, &
-                                get_variable_name
-
-
+                             
 use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_open_file_readwrite, &
                                  nc_get_dimension_size,   &
@@ -213,7 +208,7 @@ fileloop: do        ! until out of files
       if (bvarname == 'lbc_ur') avarname = 'uReconstructZonal'
       if (bvarname == 'lbc_vr') avarname = 'uReconstructMeridional'    
 
-      ! Allocate the space for this variable
+      ! Allocate the space for this variable; THIS IS A LOT OF ALLOC/DEALLOC
       allocate(a_var_data(nVertLevels, nCells))
       allocate(b_var_data(nVertLevels, nCells))
       allocate(var_data(nVertLevels, nCells))
@@ -225,11 +220,11 @@ fileloop: do        ! until out of files
       ! boundary region and blend them with prior lbc values.
       CELLS: do cellid = 1, nCells
 
-         if (.not. on_boundary_cell(cellid)) cycle CELLS
+         !!!if (.not. on_boundary_cell(cellid)) cycle CELLS
 
          weight = get_analysis_weight(cellid) ! 1.0 is interior, 0.0 is exterior boundary
          var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + weight * a_var_data(:, cellid)
-
+ 
       enddo CELLS
  
       call nc_put_variable(ncBdyID, bvarname, var_data)
@@ -258,7 +253,7 @@ fileloop: do        ! until out of files
      ! boundary region and blend their values.
       EDGES: do edgeid = 1, nEdges
   
-        if (.not. on_boundary_edge(edgeid)) cycle EDGES
+        !!!if (.not. on_boundary_edge(edgeid)) cycle EDGES
   
         weight = get_analysis_weight(edgeid, .false.) ! 1.0 is interior, 0.0 is exterior boundary
         var_data(:, edgeid) = (1.0_r8 - weight) * b_var_data(:,edgeid) + weight * a_var_data(:,edgeid)
