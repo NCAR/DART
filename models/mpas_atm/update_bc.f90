@@ -1,4 +1,4 @@
-! DART software - Copyright UCAR. This open source software is provided
+	! DART software - Copyright UCAR. This open source software is provided
 ! by UCAR, "as is", without charge, subject to all terms of use at
 ! http://www.image.ucar.edu/DAReS/DART/DART_download
 
@@ -50,19 +50,26 @@ implicit none
 
 character(len=*), parameter :: source   = 'models/mpas_atm/update_bc.f90'
 
+integer, parameter  :: max_lbc_variables = 80
+
 !------------------------------------------------------------------
 ! The namelist variables
 !------------------------------------------------------------------
 character(len=256)  :: update_analysis_file_list = 'filter_in.txt'
 character(len=256)  :: update_boundary_file_list = 'boundary_inout.txt'
+character(len=NF90_MAX_NAME) :: mpas_lbc_variables(max_lbc_variables) = ' '
+
+namelist /update_bc_nml/ update_analysis_file_list, update_boundary_file_list, &
+                         mpas_lbc_variables
+
+!----------------------------------------------------------------------
+
+! The following options are not currently supported
+! These two logicals could go back in the namelist if they were added
 logical             :: lbc_update_from_reconstructed_winds = .false.
 logical             :: lbc_update_winds_from_increments    = .false.
 
 
-namelist /update_bc_nml/ update_analysis_file_list, update_boundary_file_list, &
-                         lbc_update_from_reconstructed_winds, lbc_update_winds_from_increments
-
-!----------------------------------------------------------------------
 character (len=256)   :: next_infile, next_outfile
 character (len=256)   :: bdy_template_filename
 character (len=512)   :: string1, string2
@@ -87,8 +94,8 @@ integer :: nSoilLevels   = -1  ! Number of soil layers
 
 integer :: cellid, edgeid, i
 
-logical :: lbc_file_has_reconstructed_winds  ! HK @todo may always be false
-character(len=NF90_MAX_NAME), dimension(9) :: lbc_variables
+! Reconstructed winds are not currently supported
+logical, parameter :: lbc_file_has_reconstructed_winds = .false. 
 real(r8), allocatable, dimension(:,:) :: lbc_u, lbc_ucell, lbc_vcell, inc_lbc_ucell, inc_lbc_vcell
 real(r8), allocatable, dimension(:,:) :: old_lbc_ucell, old_lbc_vcell, delta_u
 real(r8), allocatable, dimension(:,:) :: a_var_data, b_var_data
@@ -108,18 +115,6 @@ call check_namelist_read(iunit, io, "update_bc_nml")
 
 call static_init_model()
 call get_grid_dims(nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels)
-
-! HK @todo why are these hard coded?
-lbc_file_has_reconstructed_winds = .false.
-lbc_variables(1) = 'lbc_qc'
-lbc_variables(2) = 'lbc_qr'
-lbc_variables(3) = 'lbc_qv'
-lbc_variables(4) = 'lbc_rho'
-lbc_variables(5) = 'lbc_theta'
-lbc_variables(6) = 'lbc_u'
-lbc_variables(7) = 'lbc_w'
-!!!lbc_variables(8) = 'lbc_ur'  ! may not be in the file
-!!!lbc_variables(9) = 'lbc_vr'  ! may not be in the file
 
 !----------------------------------------------------------------------
 ! Reads lists of input mpas (prior) and filter (analysis) files 
@@ -188,10 +183,9 @@ fileloop: do        ! until out of files
 
 
    ! Update variables except 'u' from the analysis
-   ! Need to control the size of this loop given number of fields, no reconstruct
-   !!!VARLOOP: do i = 1, size(lbc_variables) 
-   VARLOOP: do i = 1, 7
-      bvarname = lbc_variables(i)
+   VARLOOP: do i = 1, max_lbc_variables
+      if(len_trim(mpas_lbc_variables(i)) == 0) exit VARLOOP
+      bvarname = mpas_lbc_variables(i)
       ! The input analysis file needs to strip off the "lbc_" from the field name
       avarname = trim(bvarname(5:)) !corresponding field in analysis domain
 
@@ -199,7 +193,7 @@ fileloop: do        ! until out of files
       if (bvarname == 'lbc_u') cycle VARLOOP
 
       ! Get the size for this variable, number of levels can vary
-      call nc_get_variable_size(ncBdyid, lbc_variables(i), file_dimlens)
+      call nc_get_variable_size(ncBdyid, mpas_lbc_variables(i), file_dimlens)
       nVertLevels = file_dimlens(1)
       nCells = file_dimlens(2)
 
@@ -226,13 +220,12 @@ fileloop: do        ! until out of files
       call nc_put_variable(ncBdyID, bvarname, b_var_data)
 
       deallocate(a_var_data, b_var_data)
-  
+
    enddo VARLOOP
 
 
    ! deal with u edge winds
    if (.not. lbc_update_from_reconstructed_winds) then  ! update u edge winds directly
-
       ! Get the size for this variable, number of levels can vary
       call nc_get_variable_size(ncBdyid, 'lbc_u', file_dimlens)
       nVertLevels = file_dimlens(1)
@@ -257,6 +250,7 @@ fileloop: do        ! until out of files
       deallocate(a_var_data, b_var_data)
 
    else ! update u edge winds from reconstructed winds
+      ! This is not currently supported
 
       allocate(        lbc_u(nVertLevels, nEdges))
       allocate(    lbc_ucell(nVertLevels, nCells))
