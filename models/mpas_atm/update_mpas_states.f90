@@ -26,13 +26,12 @@ use        types_mod, only : r8
 use    utilities_mod, only : initialize_utilities, finalize_utilities, &
                              find_namelist_in_file, check_namelist_read, &
                              logfileunit, get_next_filename, E_ERR, E_MSG, error_handler
-use time_manager_mod, only : time_type, print_time, print_date, operator(-), &
-                             get_time, get_date, operator(/=)
+use time_manager_mod, only : time_type, print_time, print_date, operator(/=)
 use        model_mod, only : static_init_model, &
-                             get_model_size, &
                              get_analysis_time, update_u_from_reconstruct, &
                              use_increments_for_u_update, uv_increments_cell_to_edges, &
-                             uv_field_cell_to_edges, dom_id => anl_domid
+                             uv_field_cell_to_edges, dom_id => anl_domid, &
+                             get_grid_dims
 
 use state_structure_mod, only : get_num_variables, get_variable_name, &
                                 get_variable_size, get_varid_from_varname, &
@@ -42,7 +41,7 @@ use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_open_file_readwrite, &
                                  nc_get_variable, nc_put_variable, &
                                  nc_close_file, nc_get_variable_size, &
-                                 nc_get_variable_info
+                                 nc_get_variable_info, nc_get_dimension_size
 
 use direct_netcdf_mod, only    : clamp_variable
                                  
@@ -62,7 +61,7 @@ namelist /update_mpas_states_nml/ update_input_file_list, update_output_file_lis
 character (len=256)   :: next_infile, next_outfile
 character (len=512)   :: string1
 integer               :: iunit, io
-integer               :: ncAnlID, ncBckID, istatus
+integer               :: ncAnlID, ncBckID
 integer               :: filenum, i
 real(r8), allocatable :: variable(:)
 type(time_type)       :: model_time
@@ -71,6 +70,8 @@ integer               :: file_dims(3) ! File (nVertLevels, nEdges | nCells, Time
 integer               :: file_dimlens(3) 
 integer               :: dims(2) ! State (nVertLevels, nEdges | nCells)
 integer               :: dimlens(2) 
+integer :: nCellsA, nCellsB, nVertLevelsA, nVertLevelsB ,nEdgesA, nEdgesB
+integer :: nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels
 real(r8), allocatable :: u(:,:), ucell(:,:), vcell(:,:) 
 real(r8), allocatable :: ucell_dart(:,:), vcell_dart(:,:)
 !----------------------------------------------------------------------
@@ -83,11 +84,10 @@ read(iunit, nml = update_mpas_states_nml, iostat = io)
 call check_namelist_read(iunit, io, "update_mpas_states_nml")
 
 call static_init_model()
+call get_grid_dims(nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels)
 
-!----------------------------------------------------------------------
 ! Reads lists of input mpas (prior) and filter (analysis) files 
-! HK @todo this is bad to have a serial loop around files.
-!----------------------------------------------------------------------
+! HK Can get parallelism by doing single file in program and having script start multiple runs
 filenum = 1
 fileloop: do        ! until out of files
 
@@ -97,7 +97,7 @@ fileloop: do        ! until out of files
   if (next_infile == '' .or. next_outfile == '') exit fileloop
 
   ncAnlID = nc_open_file_readonly(next_infile, 'update_mpas_states - open readonly') ! analysis from DART
-  ncBckID = nc_open_file_readwrite(next_outfile, 'update_mpas_states - open readwrite') ! background, original mpas file
+  ncBckID = nc_open_file_readwrite(next_outfile, 'update_mpas_states - open readwrite') ! original mpas file
 
   model_time = get_analysis_time(ncBckID, next_outfile)
   state_time = get_analysis_time(ncAnlID, next_infile)
@@ -111,7 +111,22 @@ fileloop: do        ! until out of files
      call error_handler(E_ERR,'update_mpas_states',string1,source)
   endif
 
-  ! copy variables that are not wind from analysis to background
+   ! Check dimension size in both files and template
+   nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      source)
+   nCellsB      = nc_get_dimension_size(ncBckID, 'nCells',      source)
+   nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', source)
+   nVertLevelsB = nc_get_dimension_size(ncBckID, 'nVertLevels', source)
+   nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
+   nEdgesB      = nc_get_dimension_size(ncBckID, 'nEdges',      source)
+
+   ! Confirm number of cells, levels and edges is the same in the template and input files 
+   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. nEdgesA /= nEdges .or. &
+      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels .or. nEdgesB /= nEdges) then
+      write(string1,*) 'Domain size mismatches'
+      call error_handler(E_ERR,'update_bc',string1,source)
+   endif
+
+  ! Copy variables that are not wind from analysis to background
   varloop: do i = 1, get_num_variables(dom_id)
 
       if (get_variable_name(dom_id,i) == 'uReconstructZonal' .or. &
@@ -122,6 +137,7 @@ fileloop: do        ! until out of files
 
       call nc_get_variable_size(ncAnlId, get_variable_name(dom_id,i), file_dimlens)
       call nc_get_variable(ncAnlID, get_variable_name(dom_id,i), variable, nc_count=file_dimlens)
+      ! Clamp if namelist selects this
       call clamp_variable(dom_id, i, variable)
       call nc_put_variable(ncBckID, get_variable_name(dom_id,i), variable, nc_count=file_dimlens)
 
@@ -129,7 +145,7 @@ fileloop: do        ! until out of files
 
   enddo varloop
 
-  ! deal with wind
+  ! Deal with wind
   if (update_u_from_reconstruct) then
 
      if (use_increments_for_u_update) then
