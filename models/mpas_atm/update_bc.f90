@@ -1,4 +1,4 @@
-	! DART software - Copyright UCAR. This open source software is provided
+! DART software - Copyright UCAR. This open source software is provided
 ! by UCAR, "as is", without charge, subject to all terms of use at
 ! http://www.image.ucar.edu/DAReS/DART/DART_download
 
@@ -25,15 +25,12 @@ use    utilities_mod, only : initialize_utilities, finalize_utilities, &
                              find_namelist_in_file, check_namelist_read, &
                              logfileunit, open_file, close_file, &
                              get_next_filename, E_ERR, error_handler
-use time_manager_mod, only : time_type, print_time, print_date, operator(-), &
-                             get_time, get_date, operator(/=)
+use time_manager_mod, only : time_type, print_time, print_date, operator(/=)
 use        model_mod, only : static_init_model, &
-                             get_model_size,    &
                              get_analysis_time, &
                              uv_increments_cell_to_edges, &
                              uv_field_cell_to_edges, &
                              get_analysis_weight, &
-                             on_boundary_cell, &
                              on_boundary_edge, &
                              cell_next_to_boundary_edge, &
                              get_grid_dims
@@ -71,7 +68,6 @@ logical             :: lbc_update_winds_from_increments    = .false.
 
 
 character (len=256)   :: next_infile, next_outfile
-character (len=256)   :: bdy_template_filename
 character (len=512)   :: string1, string2
 integer               :: iunit, io
 integer               :: ncAnlID, ncBdyID
@@ -80,19 +76,11 @@ type(time_type)       :: model_time
 type(time_type)       :: state_time
 integer               :: file_dims(3) ! File (nVertLevels, nEdges | nCells, Time)
 integer               :: file_dimlens(3)
-integer :: nCellsA      = -1  ! Total number of cells  in ncAnlID
-integer :: nCellsB      = -1  ! Total number of cells  in ncBdyID
-integer :: nVertLevelsA = -1  ! Total number of levels in ncAnlID
-integer :: nVertLevelsB = -1  ! Total number of levels in ncBdyID
+integer :: nCellsA, nCellsB, nVertLevelsA, nVertLevelsB ,nEdgesA, nEdgesB
 
-integer :: nCells        = -1  ! Total number of cells making up the grid
-integer :: nVertices     = -1  ! Unique points in grid that are corners of cells
-integer :: nEdges        = -1  ! Straight lines between vertices making up cells
-integer :: nVertLevels   = -1  ! Vertical levels; count of vert cell centers
-integer :: vertexDegree  = -1  ! Max number of cells/edges that touch any vertex
-integer :: nSoilLevels   = -1  ! Number of soil layers
+integer :: nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels
 
-integer :: cellid, edgeid, i
+integer :: cellid, edgeid, i, my_nVertLevels
 
 ! Reconstructed winds are not currently supported
 logical, parameter :: lbc_file_has_reconstructed_winds = .false. 
@@ -116,10 +104,8 @@ call check_namelist_read(iunit, io, "update_bc_nml")
 call static_init_model()
 call get_grid_dims(nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels)
 
-!----------------------------------------------------------------------
 ! Reads lists of input mpas (prior) and filter (analysis) files 
-!HK @todo loop around files, why not run this code in parallel?
-!----------------------------------------------------------------------
+!HK: Can gain parallelism by having program do a single file, script runs many instances
 filenum = 1
 fileloop: do        ! until out of files  
 
@@ -128,15 +114,11 @@ fileloop: do        ! until out of files
    next_outfile = get_next_filename(update_boundary_file_list, filenum)
    if (next_infile == '' .or. next_outfile == '') exit fileloop
 
-   !----------------------------------------------------------------------
-   ! Reads input lbc (prior) and filter (analysis) files 
-   !----------------------------------------------------------------------
-   ncAnlID = nc_open_file_readonly(next_infile,  'update_bc - open readonly')   ! analysis file from DART (ouput from filter for anl_dom)
-   ncBdyID = nc_open_file_readwrite(next_outfile, 'update_bc - open readwrite') ! prior boundary, original mpas file
+   ! Reads the analysis file and the prior lbc file
+   ncAnlID = nc_open_file_readonly(next_infile,  'update_bc - open readonly') 
+   ncBdyID = nc_open_file_readwrite(next_outfile, 'update_bc - open readwrite')
 
-   !----------------------------------------------------------------------
-   ! Read the model time
-   !----------------------------------------------------------------------
+   ! Read the model time and make sure it is consistent with DART time
    state_time = get_analysis_time(ncAnlID, next_infile)
    model_time = get_analysis_time(ncBdyID, next_outfile)
    call print_time(state_time,'DART current time')
@@ -149,20 +131,22 @@ fileloop: do        ! until out of files
       call error_handler(E_ERR,source,string1,source)
    endif
 
-   !----------------------------------------------------------------------
    ! Check dimension size in both files
-   !----------------------------------------------------------------------
    nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      source)
    nCellsB      = nc_get_dimension_size(ncBdyID, 'nCells',      source)
    nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', source)
    nVertLevelsB = nc_get_dimension_size(ncBdyID, 'nVertLevels', source)
-  
-   if((nCellsA /= nCellsB) .or. (nVertLevelsA /= nVertLevelsB)) then  
-      ! HK @todo also check against static_init_model values
+   nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
+   nEdgesB      = nc_get_dimension_size(ncBdyID, 'nEdges',      source)
+ 
+   ! Confirm number of cells, levels and edges is the same in the template and input files 
+   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. nEdgesA /= nEdges .or. &
+      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels .or. nEdgesB /= nEdges) then  
       write(string1,*) 'Domain size mismatches'
       call error_handler(E_ERR,'update_bc',string1,source)
    endif
 
+   ! Following block currently not supported --------------------
    if (lbc_update_from_reconstructed_winds) then ! save a copy of the reconstruced cell winds 
       
       if (.not. lbc_file_has_reconstructed_winds) then
@@ -172,15 +156,12 @@ fileloop: do        ! until out of files
                             source, text2=string2)
       endif
 
-      allocate(old_lbc_ucell(nVertLevels, nCells))
-      allocate(old_lbc_vcell(nVertLevels, nCells))
-
+      allocate(old_lbc_ucell(nVertLevels, nCells), old_lbc_vcell(nVertLevels, nCells))
 
       call nc_get_variable(ncBdyID, 'uReconstructZonal', old_lbc_ucell)
       call nc_get_variable(ncBdyID, 'uReconstructMeridional', old_lbc_vcell)
-
    endif
-
+   ! Preceding block currently not supported --------------------
 
    ! Update variables except 'u' from the analysis
    VARLOOP: do i = 1, max_lbc_variables
@@ -189,58 +170,51 @@ fileloop: do        ! until out of files
       ! The input analysis file needs to strip off the "lbc_" from the field name
       avarname = trim(bvarname(5:)) !corresponding field in analysis domain
 
-      ! skip edge normal winds
+      ! Edge normal winds are handled below
       if (bvarname == 'lbc_u') cycle VARLOOP
 
-      ! Get the size for this variable, number of levels can vary
+      ! Get the number of vertical levels for this (nVertLevels or nVertLevels + 1)
       call nc_get_variable_size(ncBdyid, mpas_lbc_variables(i), file_dimlens)
-      nVertLevels = file_dimlens(1)
-      nCells = file_dimlens(2)
+      my_nVertLevels = file_dimlens(1)
 
-      ! reconstructed cell-center winds have different names in the lbc file.
       ! This is not currently supported
+      ! reconstructed cell-center winds have different names in the lbc file.
       if (bvarname == 'lbc_ur') avarname = 'uReconstructZonal'
       if (bvarname == 'lbc_vr') avarname = 'uReconstructMeridional'    
 
-      ! Allocate the space for this variable; THIS IS A LOT OF ALLOC/DEALLOC
-      allocate(a_var_data(nVertLevels, nCells))
-      allocate(b_var_data(nVertLevels, nCells))
+      ! Allocate the space for this variable
+      allocate(a_var_data(my_nVertLevels, nCells), b_var_data(my_nVertLevels, nCells))
 
       call nc_get_variable(ncAnlID, avarname, a_var_data)
       call nc_get_variable(ncBdyID, bvarname, b_var_data)
       
-      ! for each cell in the grid, find the analysis in the
-      ! boundary region and blend them with prior lbc values.
+      ! Blend analysis and boundary regions 
       CELLS: do cellid = 1, nCells
-         weight = get_analysis_weight(cellid) ! 1.0 is interior, 0.0 is exterior boundary
+         weight = get_analysis_weight(cellid)
          b_var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + &
             weight * a_var_data(:, cellid)
       enddo CELLS
- 
+
+      ! Write the updated lbc variable data 
       call nc_put_variable(ncBdyID, bvarname, b_var_data)
 
       deallocate(a_var_data, b_var_data)
-
    enddo VARLOOP
 
-
-   ! deal with u edge winds
+   ! Deal with u edge winds: This is the only method currently supported
    if (.not. lbc_update_from_reconstructed_winds) then  ! update u edge winds directly
-      ! Get the size for this variable, number of levels can vary
+      ! Get the number of levels for this variable
       call nc_get_variable_size(ncBdyid, 'lbc_u', file_dimlens)
-      nVertLevels = file_dimlens(1)
-      nEdges = file_dimlens(2)
+      my_nVertLevels = file_dimlens(1)
 
-      allocate(a_var_data(nVertLevels, nEdges))
-      allocate(b_var_data(nVertLevels, nEdges))
+      allocate(a_var_data(my_nVertLevels, nEdges), b_var_data(my_nVertLevels, nEdges))
 
       call nc_get_variable(ncAnlID, 'u', a_var_data)      ! analysis edge winds
       call nc_get_variable(ncBdyID, 'lbc_u', b_var_data)  ! prior edge winds in the lbc file
        
-     ! for each edge in the grid, find the ones which are in the
-     ! boundary region and blend their values.
+      ! Blend analysis and boundary regions 
       EDGES: do edgeid = 1, nEdges
-         weight = get_analysis_weight(edgeid, .false.) ! 1.0 is interior, 0.0 is exterior boundary
+         weight = get_analysis_weight(edgeid, .false.) 
          b_var_data(:, edgeid) = (1.0_r8 - weight) * b_var_data(:,edgeid) + &
             weight * a_var_data(:,edgeid)
       enddo EDGES
@@ -249,22 +223,19 @@ fileloop: do        ! until out of files
 
       deallocate(a_var_data, b_var_data)
 
+   ! This is not currently supported
    else ! update u edge winds from reconstructed winds
-      ! This is not currently supported
 
-      allocate(        lbc_u(nVertLevels, nEdges))
-      allocate(    lbc_ucell(nVertLevels, nCells))
-      allocate(    lbc_vcell(nVertLevels, nCells))
+      allocate(        lbc_u(nVertLevels, nEdges),lbc_ucell(nVertLevels, nCells), &
+         lbc_vcell(nVertLevels, nCells))
   
       call nc_get_variable(ncBdyID, 'lbc_ur', lbc_ucell)  ! already blended in VARLOOP
       call nc_get_variable(ncBdyID, 'lbc_vr', lbc_vcell)  ! already blended in VARLOOP
   
       if (lbc_update_winds_from_increments) then
-  
          call nc_get_variable(ncBdyID, 'lbc_u', lbc_u)  ! not blended
-         allocate(inc_lbc_ucell(nVertLevels, nCells))
-         allocate(inc_lbc_vcell(nVertLevels, nCells))
-         allocate(delta_u(nVertLevels, nEdges))
+         allocate(inc_lbc_ucell(nVertLevels, nCells), inc_lbc_vcell(nVertLevels, nCells), &
+            delta_u(nVertLevels, nEdges))
 
          inc_lbc_ucell = lbc_ucell - old_lbc_ucell 
          inc_lbc_vcell = lbc_vcell - old_lbc_vcell 
