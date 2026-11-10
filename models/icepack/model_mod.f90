@@ -17,14 +17,14 @@ use    utilities_mod, only : error_handler, E_ERR, E_MSG, logfileunit, &
 use netcdf_utilities_mod, only : nc_add_global_attribute, nc_synchronize_file, &
                                  nc_add_global_creation_time, nc_begin_define_mode, &
                                  nc_end_define_mode, nc_check
-use state_structure_mod, only : add_domain, get_domain_size
 use ensemble_manager_mod, only : ensemble_type
 use distributed_state_mod, only : get_state
 use default_model_mod, only : pert_model_copies, nc_write_model_vars, init_conditions, &
                               init_time, adv_1step, shortest_time_between_assimilations
 use         dart_cice_mod, only : get_horiz_grid_dims, get_ncat_dim, read_horiz_grid
 use   state_structure_mod, only : state_structure_info,get_index_start, get_num_variables, &
-                                  get_dart_vector_index, get_model_variable_indices
+                                  get_dart_vector_index, get_model_variable_indices, &
+                                  get_varid_from_kind, add_domain, get_domain_size
 use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &
                                   QTY_SEAICE_AGREG_VOLUME    , &
                                   QTY_SEAICE_AGREG_SNOWVOLUME, &
@@ -486,13 +486,9 @@ integer(i8) :: state_index
 if ( .not. module_initialized ) call static_init_model
 
 istatus = 0
-if (qty == 14) then
-  var_id = 1
-else if (qty == 15) then
-  var_id = 2
-else if (qty == 16) then
-  var_id = 3
-endif
+
+var_id = get_varid_from_kind(qty)
+
 if ( cat_signal < 1 )  then
    Niterations = Ncat ! only iterate if aggregating over all types
 else
@@ -619,33 +615,6 @@ call nc_check(nf90_put_var(ncid, tlatVarID, TLAT ), &
 call nc_synchronize_file(ncid)
 
 end subroutine nc_write_model_atts
-
-!------------------------------------------------------------------
-! Given a kind, return what variable number it is
-
-function get_varid_from_kind(dart_kind)
-
-integer, intent(in) :: dart_kind
-integer             :: get_varid_from_kind
-
-integer :: i
-
-do i = 1, get_num_variables(domain_id)
-   if (dart_kind == state_kinds_list(i)) then
-      get_varid_from_kind = i
-      return
-   endif
-end do
-
-if (debug > 1) then
-   write(string1, *) 'Kind ', dart_kind, ' not found in state vector'
-   write(string2, *) 'AKA ', get_name_for_quantity(dart_kind), ' not found in state vector'
-   call error_handler(E_MSG, 'get_varid_from_kind', string1, source, text2=string2)
-endif
-
-get_varid_from_kind = -1
-
-end function get_varid_from_kind
 
 !------------------------------------------------------------------
 
