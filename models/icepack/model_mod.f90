@@ -240,9 +240,7 @@ integer        :: cat_index, cat_signal, icat, cat_signal_interm
 real(r8)       :: expected_aggr_conc(ens_size)
 integer        :: set_obsqty
 
-!Fei---need aicen*fyn to calculate the aggregate FY concentration
 real(r8)       :: expected_conc(ens_size)
-real(r8)       :: expected_fy(ens_size)
 real(r8)       :: expected_tsfc(ens_size)
 real(r8)       :: temp(ens_size)
 real(r8)       :: temp1(ens_size)
@@ -269,7 +267,7 @@ if (debug > 1) then
 endif
 
 select case (obs_qty)
-   case (QTY_SEAICE_AGREG_THICKNESS )  ! these kinds require aggregating 3D vars to make a 2D var
+   case (QTY_SEAICE_AGREG_THICKNESS )
       if (any(variable_table(:,1)=='hi')) then
         cat_signal = 1 ! for extra special procedure to aggregate
         !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_AGREG_THICKNESS))
@@ -282,7 +280,7 @@ select case (obs_qty)
         !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_VOLUME))
         base_offset = cat_index
       endif
-   case (QTY_SEAICE_AGREG_SNOWDEPTH )  ! these kinds require aggregating 3D vars to make a 2D var
+   case (QTY_SEAICE_AGREG_SNOWDEPTH )
       if (any(variable_table(:,1)=='hs')) then
         cat_signal = 1 ! for extra special procedure to aggregate
         !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_AGREG_SNOWDEPTH))
@@ -466,19 +464,21 @@ if ( cat_signal < 1 )  then
 else
    Niterations = 1 ! no need to iterate
 endif
+
 work_expected_obs = 0.0_r8
 expected_obs = 0.0_r8
+
 do iterations = 1, Niterations
 
-   ! FIXME: this should use the state structure routine 'get_dart_vector_index'
-   ! to get the start of the next category layer.  this code assumes it knows
-   ! exactly how the state vector is laid out (reasonable, but might not be true
-   ! in future versions of dart.)
-   !next_offset = offset + (iterations-1)*Nx 
-   !print*,'offset',offset
+   next_offset = offset + (iterations-1) * Nx
+
+   ! Get the dart index for the start of the next category layer
    state_index = get_dart_vector_index(grid_oi,int(offset,i4),1, domain_id, var_id)
+   ! MS TO DO: RENAME OFFSET; in this scenario, offset is really just the cat_index
+   
    work_expected_obs = get_state(state_index,state_handle)
    expected_obs = expected_obs+work_expected_obs
+
 enddo
 end subroutine lon_lat_interpolate
 
