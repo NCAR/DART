@@ -296,6 +296,7 @@ References
    guide/how-to-test-your-model-mod-routines
    guide/controlling-files-output
    guide/vertical-conversion
+   guide/xmodel
    guide/data-management-issues
    assimilation_code/programs/readme
 
