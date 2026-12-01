@@ -764,8 +764,10 @@ type(time_type) :: read_model_time
 
 integer :: ncid, time_dimlen, dimlen
 
-integer,  parameter         :: nmtime = 3
-integer,  dimension(nmtime) :: mtime  ! day, hour, minute
+! TIEGCM 2 mtime is [day, hour, minute]          (mtimedim = 3)
+! TIEGCM 3 mtime is [day, hour, minute, second]  (mtimedim = 4)
+integer,  parameter         :: nmtime = 4
+integer,  dimension(nmtime) :: mtime  ! day, hour, minute, second
 integer                     :: year, doy, utsec
 integer, allocatable, dimension(:,:) :: mtimetmp
 integer, allocatable, dimension(:)   :: yeartmp
@@ -777,8 +779,8 @@ ncid = nc_open_file_readonly(filename, routine)
 time_dimlen = nc_get_dimension_size(ncid, 'time', routine)
 dimlen = nc_get_dimension_size(ncid, 'mtimedim', routine)
 
-if (dimlen /= nmtime) then
-   write(string1, *) trim(filename), ' mtimedim = ',dimlen, ' DART expects ', nmtime
+if (dimlen /= 3 .and. dimlen /= 4) then
+   write(string1, *) trim(filename), ' mtimedim = ',dimlen, ' DART expects 3 or 4'
    call error_handler(E_ERR,'read_model_time',string1,source,revision,revdate)
 endif
 
@@ -787,18 +789,19 @@ allocate(mtimetmp(dimlen, time_dimlen), yeartmp(time_dimlen))
 call nc_get_variable(ncid, 'mtime', mtimetmp, routine)
 call nc_get_variable(ncid, 'year', yeartmp, routine)
 
-! pick off the latest/last
-mtime = mtimetmp(:,time_dimlen)
-year  = yeartmp(   time_dimlen)
+! pick off the latest/last; seconds are 0 for TIEGCM 2 files
+mtime = 0
+mtime(1:dimlen) = mtimetmp(:,time_dimlen)
+year  = yeartmp(time_dimlen)
 
 deallocate(mtimetmp,yeartmp)
 
 doy   =  mtime(1)
-utsec = (mtime(2)*60 + mtime(3))*60
+utsec = (mtime(2)*60 + mtime(3))*60 + mtime(4)
 read_model_time = set_time(utsec, doy-1) + set_date(year, 1, 1)  ! Jan 1 of whatever year.
 
 if (do_output()) then
-   write(*,*) trim(filename)//':read_model_time: tiegcm [year, doy, hour, minute]', &
+   write(*,*) trim(filename)//':read_model_time: tiegcm [year, doy, hour, minute, second]', &
             year, mtime
    call print_date(read_model_time, str=trim(filename)//':read_model_time: date ')
    call print_time(read_model_time, str=trim(filename)//':read_model_time: time ')
