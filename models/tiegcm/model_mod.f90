@@ -1358,10 +1358,10 @@ found = .false.
       frac_lev = (zgrid/100.0_r8 - height)/delta_z
    endwhere
 
-   if (is_pressure) then ! get fom plevs (pilevs?) array @todo HK Lanai is always plves
+   if (is_pressure) then ! get from pilevs array, ZG is on interfaces
 
-      val_top(:)    = plevs(lev_top(:))     !pressure at midpoint [Pa]
-      val_bottom(:) = plevs(lev_bottom(:))  !pressure at midpoint [Pa]
+      val_top(:)    = pilevs(lev_top(:))     !pressure at interface [Pa]
+      val_bottom(:) = pilevs(lev_bottom(:))  !pressure at interface [Pa]
       val(:)        = exp(frac_lev(:) * log(val_bottom(:)) + (1.0 - frac_lev(:)) * log(val_top(:)))
   
    else  ! get from state vector
