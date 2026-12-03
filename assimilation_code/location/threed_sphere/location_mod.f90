@@ -1440,8 +1440,9 @@ integer :: lon_box, lat_box, i, j, k, n_lon, lon_ind, n_in_box, st, t_ind, bt
 real(r8) :: this_dist, this_maxdist
 
 ! Variables needed for comparing against correct case
-integer :: cnum_close, cclose_ind(size(locs))
-real(r8) :: cdist(size(locs))
+integer :: cnum_close
+integer,  allocatable :: cclose_ind(:)
+real(r8), allocatable :: cdist(:)
 
 
 ! First, set the intent out arguments to a missing value
@@ -1507,6 +1508,7 @@ this_maxdist = gc%gtt(bt)%maxdist
 ! For validation, it is useful to be able to compare against exact
 ! exhaustive search
 if(COMPARE_TO_CORRECT) then
+   allocate(cclose_ind(size(locs)), cdist(size(locs)))
    cnum_close = 0
    do i = 1, gc%gtt(bt)%num 
       if (locs(i)%which_vert /= base_loc%which_vert) then
@@ -1617,6 +1619,7 @@ if(COMPARE_TO_CORRECT) then
            text2='optional arg "dist" not present; we are returning a superset of close locations', &
            text3='the exhaustive search should find an equal or lesser number of locations')
    endif
+   deallocate(cclose_ind, cdist)
 endif
 !--------------------End of verify by comparing to exhaustive search --------------
 
