@@ -33,7 +33,8 @@ use     location_mod, only : location_type,                                     
                              get_dist, query_location,                              &
                              get_close_type, VERTISUNDEF,                           &
                              VERTISPRESSURE, VERTISHEIGHT, VERTISLEVEL,             &
-                             vertical_localization_on, set_vertical
+                             vertical_localization_on, set_vertical,                &
+                             set_vertical_localization_coord
 
 use    utilities_mod, only : open_file, close_file, logfileunit,                    &
                              error_handler, E_ERR, E_MSG, E_WARN, nmlfileunit,      &
@@ -242,6 +243,9 @@ state_time = read_model_time(tiegcm_restart_file_name)
 ! TIEGCM namelist has variable "STOP"
 ! which is an array of length 3 corresponding to day-of-year, hour, minute
 time_step = set_time(assimilation_period_seconds, 0)
+
+! Only height [m] allowed for localization
+call set_vertical_localization_coord(VERTISHEIGHT)
 
 end subroutine static_init_model
 
@@ -677,23 +681,23 @@ integer  :: local_status(1)
 
 character(len=*), parameter :: routine = 'convert_vertical_obs'
 
-if ( which_vert == VERTISHEIGHT .or. which_vert == VERTISUNDEF) then
-  istatus(:) = 0
-  return
+if ( which_vert /= VERTISHEIGHT ) then
+   call error_handler(E_ERR, routine, 'only supports VERTISHEIGHT', source)
 endif
 
 do i = 1, num
    current_vert_type = nint(query_location(locs(i)))
-   if (( current_vert_type == which_vert ) .or. &
+   if (( current_vert_type == VERTISHEIGHT ) .or. &
        ( current_vert_type == VERTISUNDEF)) then
       istatus(i) = 0
       cycle
    endif
 
-  call model_interpolate(state_handle, 1, locs(i), QTY_GEOMETRIC_HEIGHT, height, local_status )
-  
-  if (local_status(1) == 0) call set_vertical(locs(i), height(1), VERTISHEIGHT)
-  istatus(i) = local_status(1)
+   ! ZG in the state is in cm, DART heights are in m
+   call model_interpolate(state_handle, 1, locs(i), QTY_GEOMETRIC_HEIGHT, height, local_status )
+
+   if (local_status(1) == 0) call set_vertical(locs(i), height(1)/100.0_r8, VERTISHEIGHT)
+   istatus(i) = local_status(1)
 
 enddo
 
