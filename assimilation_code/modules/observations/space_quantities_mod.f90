@@ -25,6 +25,7 @@
 ! ! kinds for CHAMP upper atmosphere computations
 !   QTY_ATOMIC_OXYGEN_MIXING_RATIO
 !   QTY_MOLEC_OXYGEN_MIXING_RATIO
+!   QTY_HELIUM_MIXING_RATIO
 !
 ! ! proposed new kinds for COSMIC GPS/RO obs
 ! ! (currently unused)
