@@ -885,6 +885,8 @@ bot_lat        = lats(1)                         !
 top_lat        = lats(nlat)                      !
 delta_lat      = abs((lats(1)-lats(2)))          !
 
+call nc_close_file(ncid, routine, file_name)
+
 end subroutine read_TIEGCM_definition
 
 !-------------------------------------------------------------------------------
