@@ -33,7 +33,8 @@ use     location_mod, only : location_type,                                     
                              get_dist, query_location,                              &
                              get_close_type, VERTISUNDEF,                           &
                              VERTISPRESSURE, VERTISHEIGHT, VERTISLEVEL,             &
-                             vertical_localization_on, set_vertical
+                             vertical_localization_on, set_vertical,                &
+                             set_vertical_localization_coord
 
 use    utilities_mod, only : open_file, close_file, logfileunit,                    &
                              error_handler, E_ERR, E_MSG, E_WARN, nmlfileunit,      &
@@ -242,6 +243,9 @@ state_time = read_model_time(tiegcm_restart_file_name)
 ! TIEGCM namelist has variable "STOP"
 ! which is an array of length 3 corresponding to day-of-year, hour, minute
 time_step = set_time(assimilation_period_seconds, 0)
+
+! Only height [m] allowed for localization
+call set_vertical_localization_coord(VERTISHEIGHT)
 
 end subroutine static_init_model
 
@@ -677,23 +681,23 @@ integer  :: local_status(1)
 
 character(len=*), parameter :: routine = 'convert_vertical_obs'
 
-if ( which_vert == VERTISHEIGHT .or. which_vert == VERTISUNDEF) then
-  istatus(:) = 0
-  return
+if ( which_vert /= VERTISHEIGHT ) then
+   call error_handler(E_ERR, routine, 'only supports VERTISHEIGHT', source)
 endif
 
 do i = 1, num
    current_vert_type = nint(query_location(locs(i)))
-   if (( current_vert_type == which_vert ) .or. &
+   if (( current_vert_type == VERTISHEIGHT ) .or. &
        ( current_vert_type == VERTISUNDEF)) then
       istatus(i) = 0
       cycle
    endif
 
-  call model_interpolate(state_handle, 1, locs(i), QTY_GEOMETRIC_HEIGHT, height, local_status )
-  
-  if (local_status(1) == 0) call set_vertical(locs(i), height(1), VERTISHEIGHT)
-  istatus(i) = local_status(1)
+   ! ZG in the state is in cm, DART heights are in m
+   call model_interpolate(state_handle, 1, locs(i), QTY_GEOMETRIC_HEIGHT, height, local_status )
+
+   if (local_status(1) == 0) call set_vertical(locs(i), height(1)/100.0_r8, VERTISHEIGHT)
+   istatus(i) = local_status(1)
 
 enddo
 
@@ -764,8 +768,10 @@ type(time_type) :: read_model_time
 
 integer :: ncid, time_dimlen, dimlen
 
-integer,  parameter         :: nmtime = 3
-integer,  dimension(nmtime) :: mtime  ! day, hour, minute
+! TIEGCM 2 mtime is [day, hour, minute]          (mtimedim = 3)
+! TIEGCM 3 mtime is [day, hour, minute, second]  (mtimedim = 4)
+integer,  parameter         :: nmtime = 4
+integer,  dimension(nmtime) :: mtime  ! day, hour, minute, second
 integer                     :: year, doy, utsec
 integer, allocatable, dimension(:,:) :: mtimetmp
 integer, allocatable, dimension(:)   :: yeartmp
@@ -777,8 +783,8 @@ ncid = nc_open_file_readonly(filename, routine)
 time_dimlen = nc_get_dimension_size(ncid, 'time', routine)
 dimlen = nc_get_dimension_size(ncid, 'mtimedim', routine)
 
-if (dimlen /= nmtime) then
-   write(string1, *) trim(filename), ' mtimedim = ',dimlen, ' DART expects ', nmtime
+if (dimlen /= 3 .and. dimlen /= 4) then
+   write(string1, *) trim(filename), ' mtimedim = ',dimlen, ' DART expects 3 or 4'
    call error_handler(E_ERR,'read_model_time',string1,source,revision,revdate)
 endif
 
@@ -787,18 +793,19 @@ allocate(mtimetmp(dimlen, time_dimlen), yeartmp(time_dimlen))
 call nc_get_variable(ncid, 'mtime', mtimetmp, routine)
 call nc_get_variable(ncid, 'year', yeartmp, routine)
 
-! pick off the latest/last
-mtime = mtimetmp(:,time_dimlen)
-year  = yeartmp(   time_dimlen)
+! pick off the latest/last; seconds are 0 for TIEGCM 2 files
+mtime = 0
+mtime(1:dimlen) = mtimetmp(:,time_dimlen)
+year  = yeartmp(time_dimlen)
 
 deallocate(mtimetmp,yeartmp)
 
 doy   =  mtime(1)
-utsec = (mtime(2)*60 + mtime(3))*60
+utsec = (mtime(2)*60 + mtime(3))*60 + mtime(4)
 read_model_time = set_time(utsec, doy-1) + set_date(year, 1, 1)  ! Jan 1 of whatever year.
 
 if (do_output()) then
-   write(*,*) trim(filename)//':read_model_time: tiegcm [year, doy, hour, minute]', &
+   write(*,*) trim(filename)//':read_model_time: tiegcm [year, doy, hour, minute, second]', &
             year, mtime
    call print_date(read_model_time, str=trim(filename)//':read_model_time: date ')
    call print_time(read_model_time, str=trim(filename)//':read_model_time: time ')
@@ -884,6 +891,8 @@ top_lon        = lons(nlon)                      ! 175. or 177.5
 bot_lat        = lats(1)                         !
 top_lat        = lats(nlat)                      !
 delta_lat      = abs((lats(1)-lats(2)))          !
+
+call nc_close_file(ncid, routine, file_name)
 
 end subroutine read_TIEGCM_definition
 
