@@ -46,8 +46,9 @@ use      dart_pop_mod, only: set_model_time_step,                              &
 use ensemble_manager_mod,  only : ensemble_type
 use distributed_state_mod, only : get_state
 use state_structure_mod,   only : add_domain, get_model_variable_indices, &
-                                  get_num_variables, get_index_start, &
-                                  get_num_dims, get_domain_size, &
+                                  get_num_variables, get_num_dims, &
+                                  get_dim_lengths, get_variable_name, &
+                                  get_domain_size, &
                                   get_dart_vector_index, get_varid_from_kind, &
                                   get_kind_index
 use default_model_mod,     only : adv_1step, init_time, init_conditions, &
@@ -468,7 +469,7 @@ real(r8),           intent(out) :: expected_obs(ens_size) !< array of interpolat
 
 ! Local storage
 real(r8)       :: loc_array(3), llon, llat, lheight
-integer(i8)    :: base_offset
+integer        :: var_id
 integer        :: ind
 integer        :: hgt_bot, hgt_top
 real(r8)       :: hgt_fract
@@ -542,8 +543,12 @@ if(obs_type == QTY_SEA_SURFACE_ANOMALY) then
                    source, revision, revdate, text2=string2, text3=string3)
    endif
 
-   base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEA_SURFACE_PRESSURE))
-   call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, &
+   var_id = get_varid_from_kind(domain_id, QTY_SEA_SURFACE_PRESSURE)
+   if (var_id < 0) then
+      istatus = 16
+      return
+   endif
+   call lon_lat_interpolate(state_handle, ens_size, var_id, llon, llat, &
            QTY_SEA_SURFACE_HEIGHT, 1, expected_obs, istatus, expected_mdt)
 
    where(istatus == 0) expected_obs = expected_obs/98060.0_r8 - expected_mdt ! use meters
@@ -563,10 +568,10 @@ SELECT CASE (obs_type)
          QTY_U_CURRENT_COMPONENT,   &
          QTY_V_CURRENT_COMPONENT,   &
          QTY_SEA_SURFACE_PRESSURE)
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, obs_type))
+      var_id = get_varid_from_kind(domain_id, obs_type)
 
    CASE (QTY_SEA_SURFACE_HEIGHT)
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEA_SURFACE_PRESSURE))
+      var_id = get_varid_from_kind(domain_id, QTY_SEA_SURFACE_PRESSURE)
       convert_to_ssh = .TRUE. ! simple linear transform of PSURF
 
    CASE DEFAULT
@@ -576,11 +581,17 @@ SELECT CASE (obs_type)
 
 END SELECT
 
+! The quantity needed is not in the state vector
+if (var_id < 0) then
+   istatus = 16
+   return
+endif
+
 ! For Sea Surface Height or Pressure don't need the vertical coordinate
 ! SSP needs to be converted to a SSH if height is required.
 if( is_vertical(location, "SURFACE") ) then
    !>@todo HK CHECK surface observations
-   call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, 1, expected_obs, istatus)
+   call lon_lat_interpolate(state_handle, ens_size, var_id, llon, llat, obs_type, 1, expected_obs, istatus)
 
    if (convert_to_ssh) where(istatus == 0) expected_obs = expected_obs/980.6_r8 ! POP uses CGS units
 
@@ -597,7 +608,7 @@ endif
 ! do a 2d interpolation for the value at the bottom level, then again for
 ! the top level, then do a linear interpolation in the vertical to get the
 ! final value.  this sets both interp_val and istatus.
-call do_interp(state_handle, ens_size, base_offset, hgt_bot, hgt_top, hgt_fract, &
+call do_interp(state_handle, ens_size, var_id, hgt_bot, hgt_top, hgt_fract, &
                llon, llat, obs_type, expected_obs, istatus)
 
 if (debug > 1) print *, 'interp val, istatus = ', expected_obs, istatus
@@ -627,14 +638,15 @@ end subroutine model_interpolate
 !> The irregular grid is also assumed to be global east
 !> west for all applications.
 
-subroutine lon_lat_interpolate(state_handle, ens_size, offset, lon, lat, var_type, &
+subroutine lon_lat_interpolate(state_handle, ens_size, var_id, lon, lat, var_type, &
              height, expected_obs, istatus, expected_mdt)
 
 type(ensemble_type), intent(in)  :: state_handle
 integer,             intent(in)  :: ens_size
-integer(i8),         intent(in)  :: offset ! Not sure if this is the best way to do this
+integer,             intent(in)  :: var_id   ! state variable in domain_id
 real(r8),            intent(in)  :: lon, lat
-integer,             intent(in)  :: var_type, height
+integer,             intent(in)  :: var_type ! quantity, selects the grid and land mask
+integer,             intent(in)  :: height   ! vertical level index
 real(r8),            intent(out) :: expected_obs(ens_size)
 integer,             intent(out) :: istatus(ens_size)
 real(r8), optional,  intent(out) :: expected_mdt  ! Mean Dynamic Topography
@@ -698,8 +710,8 @@ endif
 ! The quad search only uses quads that are wet at the surface; at
 ! this level a corner may still be below the ocean floor.
 do icorner = 1, 4
-   p(icorner, :) = get_val(four_lons(icorner), four_lats(icorner), nx, state_handle, &
-                           offset, ens_size, var_type, height, masked)
+   p(icorner, :) = get_val(four_lons(icorner), four_lats(icorner), height, state_handle, &
+                           var_id, ens_size, var_type, masked)
    if (masked) then
       istatus = 3
       return
@@ -757,12 +769,13 @@ end subroutine lon_lat_interpolate
 !> below the ocean floor in shallower areas).
 
 
-function get_val(lon_index, lat_index, nlon, state_handle, offset, ens_size, var_type, height, masked)
+function get_val(lon_index, lat_index, height, state_handle, var_id, ens_size, var_type, masked)
 
-integer,             intent(in)  :: lon_index, lat_index, nlon, var_type, height
+integer,             intent(in)  :: lon_index, lat_index, height
 type(ensemble_type), intent(in)  :: state_handle
-integer(i8),         intent(in)  :: offset
+integer,             intent(in)  :: var_id    ! state variable in domain_id
 integer,             intent(in)  :: ens_size
+integer,             intent(in)  :: var_type  ! quantity, selects the land mask
 logical,             intent(out) :: masked
 
 real(r8)    :: get_val(ens_size)
@@ -777,8 +790,8 @@ if(is_dry_land(var_type, lon_index, lat_index, height)) then
    return
 endif
 
-! state index must be 8byte integer
-state_index = int(lat_index - 1,i8)*int(nlon,i8) + int(lon_index,i8) + int(offset-1,i8)
+! level index is ignored for 2D variables
+state_index = get_dart_vector_index(lon_index, lat_index, height, domain_id, var_id)
 
 get_val = get_state(state_index, state_handle)
 
@@ -1405,7 +1418,7 @@ real(r8) :: hgt_fract
 real(r8) :: salinity_val(ens_size), potential_temp(ens_size), pres_val(ens_size)
 integer  :: temp_status(ens_size)
 integer  :: e
-integer(i8) :: offset_salt, offset_temp
+integer  :: varid_salt, varid_temp
 
 expected_obs(:) = MISSING_R8
 istatus = 99
@@ -1418,11 +1431,17 @@ if(hstatus /= 0) then
    return
 endif
 
-offset_salt = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SALINITY))
-offset_temp = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_POTENTIAL_TEMPERATURE))
+varid_salt = get_varid_from_kind(domain_id, QTY_SALINITY)
+varid_temp = get_varid_from_kind(domain_id, QTY_POTENTIAL_TEMPERATURE)
+
+! salinity and potential temperature must both be in the state vector
+if (varid_salt < 0 .or. varid_temp < 0) then
+   istatus = 16
+   return
+endif
 
 ! salinity - in msu (kg/kg).  converter will want psu (g/kg).
-call do_interp(state_handle, ens_size, offset_salt, hgt_bot, hgt_top, hgt_fract, llon, llat, &
+call do_interp(state_handle, ens_size, varid_salt, hgt_bot, hgt_top, hgt_fract, llon, llat, &
                QTY_SALINITY, salinity_val, temp_status)
  istatus = temp_status
 
@@ -1430,7 +1449,7 @@ if(all(istatus /= 0)) return
 if (debug > 8) print *, 'salinity: ', salinity_val
 
 ! potential temperature - degrees C.
-call do_interp(state_handle, ens_size, offset_temp, hgt_bot, hgt_top, hgt_fract, llon, llat, &
+call do_interp(state_handle, ens_size, varid_temp, hgt_bot, hgt_top, hgt_fract, llon, llat, &
                QTY_POTENTIAL_TEMPERATURE, potential_temp, temp_status)
 do e = 1, ens_size
    if(temp_status(e) /= 0) istatus(e) = temp_status(e)
@@ -1466,45 +1485,36 @@ end subroutine compute_temperature
 !> vertical to get the final value.
 
 
-subroutine do_interp(state_handle, ens_size, base_offset, hgt_bot, hgt_top, hgt_fract, &
+subroutine do_interp(state_handle, ens_size, var_id, hgt_bot, hgt_top, hgt_fract, &
                      llon, llat, obs_type, expected_obs, istatus)
 
 type(ensemble_type), intent(in) :: state_handle
 integer,             intent(in) :: ens_Size
-integer(i8),         intent(in) :: base_offset
+integer,             intent(in) :: var_id  ! state variable in domain_id
 integer,             intent(in) :: hgt_bot, hgt_top
 real(r8),            intent(in) :: hgt_fract, llon, llat
 integer,             intent(in) :: obs_type
 real(r8),           intent(out) :: expected_obs(ens_size)
 integer,            intent(out) :: istatus(ens_size)
- 
-integer(i8) :: offset
+
 real(r8)    :: bot_val(ens_size), top_val(ens_size)
 integer     :: e
 integer     :: temp_status(ens_size)
 
 
-! Find the base location for the bottom height and interpolate horizontally 
-!  on this level.  Do bottom first in case it is below the ocean floor; can
-!  avoid the second horizontal interpolation.
-offset = base_offset + (hgt_bot - 1) * nx * ny
-if (debug > 6) &
-   print *, 'bot, field, abs offset: ', hgt_bot, base_offset, offset
+! Interpolate horizontally on the bottom level.  Do bottom first in case
+!  it is below the ocean floor; can avoid the second horizontal interpolation.
 
-call lon_lat_interpolate(state_handle, ens_size, offset, llon, llat, obs_type, hgt_bot, bot_val, temp_status)
+call lon_lat_interpolate(state_handle, ens_size, var_id, llon, llat, obs_type, hgt_bot, bot_val, temp_status)
 ! Failed istatus from interpolate means give up
 istatus = temp_status
 if(all(istatus /= 0)) return
 if (debug > 6) &
    print *, 'bot_val = ', bot_val
 
-! Find the base location for the top height and interpolate horizontally 
-!  on this level.
-offset = base_offset + (hgt_top - 1) * nx * ny
-if (debug > 6) &
-   print *, 'top, field, abs offset: ', hgt_top, base_offset, offset
+! Interpolate horizontally on the top level.
 
-call lon_lat_interpolate(state_handle, ens_size, offset, llon, llat, obs_type, hgt_top, top_val, temp_status)
+call lon_lat_interpolate(state_handle, ens_size, var_id, llon, llat, obs_type, hgt_top, top_val, temp_status)
 do e = 1, ens_size
    if(temp_status(e) /= 0) istatus(e) = temp_status(e)
 enddo
