@@ -9,7 +9,7 @@ module xyz_location_mod
 ! and to return the single nearest point.  Does nothing else that a normal
 ! locations module should do.  
 
-use      types_mod, only : r8, MISSING_R8, MISSING_I, PI, RAD2DEG, DEG2RAD
+use      types_mod, only : r8, MISSING_R8, MISSING_I, DEG2RAD
 use  utilities_mod, only : error_handler, E_ERR,           &
                            E_MSG, open_file, close_file, set_output,        &
                            logfileunit, nmlfileunit, find_namelist_in_file, &
@@ -27,9 +27,7 @@ public :: xyz_location_type,         &
           xyz_get_close_destroy,     &
           xyz_find_nearest,          &
           xyz_find_nearest_N,        &
-          xyz_use_great_circle_dist, &
           xyz_get_dist,              &
-          xyz_get_ll_location,       &
           xyz_write_location
 
 character(len=*), parameter :: source = 'threed_cartesian/xyz_location_mod.f90'
@@ -81,9 +79,6 @@ end type xyz_get_close_type
 
 logical, save         :: module_initialized = .false.
 
-real(r8) :: sphere_radius          = -1.0_r8
-logical  :: line_of_sight_distance = .true.    ! alternative: great circle
-
 character(len = 512) :: errstring
 
 !-----------------------------------------------------------------
@@ -133,19 +128,11 @@ end subroutine initialize_module
 
 !----------------------------------------------------------------------------
 
-subroutine xyz_use_great_circle_dist(radius)
- real(r8), intent(in) :: radius
-
-sphere_radius = radius
-line_of_sight_distance = .false.
-
-end subroutine xyz_use_great_circle_dist
-
-!----------------------------------------------------------------------------
-
 function xyz_get_dist(loc1, loc2, type1, kind2)
 
-! returns the distance between 2 locations 
+! returns the straight line distance between 2 locations in 3d space.
+! for points on a common sphere this ranks points the same as the
+! great circle distance, which is all the nearest-point search needs.
 
 ! the 3rd name is a specific type, the 4th is a generic kind.
 ! These types/kinds are part of
@@ -162,34 +149,14 @@ integer, optional,       intent(in) :: type1, kind2
 real(r8)                            :: xyz_get_dist
 
 real(r8) :: x_dif, y_dif, z_dif
-real(r8) :: mag1, mag2, norm
 
 if ( .not. module_initialized ) call initialize_module
 
-if (line_of_sight_distance) then
-
-   ! straight line in 3d space
 x_dif = loc1%x - loc2%x
 y_dif = loc1%y - loc2%y
 z_dif = loc1%z - loc2%z
 
 xyz_get_dist = sqrt(x_dif * x_dif + y_dif * y_dif + z_dif * z_dif)
-
-   !print *, 'los dist: ', xyz_get_dist
-
-else
-
-   ! great circle distance
-   mag1 = sqrt(loc1%x * loc1%x + loc1%y * loc1%y + loc1%z * loc1%z)
-   mag2 = sqrt(loc2%x * loc2%x + loc2%y * loc2%y + loc2%z * loc2%z)
-   norm = (loc1%x*loc2%x + loc1%y*loc2%y + loc1%z*loc2%z) / (mag1 * mag2)
-
-   xyz_get_dist = sphere_radius * acos(norm)
-
-   !print *, 'mag1, 2, norm, acos, radius: ', mag1, mag2, norm, acos(norm), sphere_radius
-   !print *, ' gc dist: ', xyz_get_dist
-
-endif
 
 end function xyz_get_dist
 
@@ -209,32 +176,6 @@ xyz_get_location(2) = loc%y
 xyz_get_location(3) = loc%z
 
 end function xyz_get_location
-
-!------------------------------------------------------------
-
-subroutine xyz_get_ll_location(loc, radius, lon, lat)
-
-! Given a cartesian x, y, z coordinate relative to an origin at
-! the center of the sphere, using a fixed radius specified by the 
-! caller, return the corresponding lon, lat location in degrees.
-
-type(xyz_location_type) :: loc
-real(r8), intent(in)  :: radius
-real(r8), intent(out) :: lon, lat
-
-real(r8) :: rlat, rlon
-
-! don't call this in performance-critical code.
-! the arc versions of routines are expensive.
-
-rlat = PI/2.0_r8 - acos(loc%z/radius)
-rlon = atan2(loc%y,loc%x)
-if (rlon < 0) rlon = rlon + PI*2
-
-lat = rlat * rad2deg
-lon = rlon * rad2deg
-
-end subroutine xyz_get_ll_location
 
 !---------------------------------------------------------------------------
 
