@@ -318,8 +318,54 @@ domain_id = add_domain('pop.r.nc', parse_variables(model_state_variables))
 model_size = get_domain_size(domain_id)
 if (do_output()) write(*,*) 'model_size = ', model_size
 
+call check_state_dimensions()
 
 end subroutine static_init_model
+
+!------------------------------------------------------------
+! POP restart files do not have grid information. 
+! Assert that every state variable is laid out (Nx, Ny) or (Nx, Ny, Nz),
+! matching the grid read from the POP grid files. The forward operators
+! index the state with (lon, lat, level) and the land masks KMT/KMU, so a
+! restart file whose dimensions are in another order, or of another size,
+! must stop here rather than silently give wrong values.
+
+subroutine check_state_dimensions()
+
+integer :: ivar, ndims
+integer :: dsize(3)
+logical :: ok
+
+do ivar = 1, get_num_variables(domain_id)
+
+   ndims = get_num_dims(domain_id, ivar)
+
+   if (ndims == 2) then
+      dsize(1:2) = get_dim_lengths(domain_id, ivar)
+      ok = (dsize(1) == Nx .and. dsize(2) == Ny)
+   elseif (ndims == 3) then
+      dsize(1:3) = get_dim_lengths(domain_id, ivar)
+      ok = (dsize(1) == Nx .and. dsize(2) == Ny .and. dsize(3) == Nz)
+   else
+      ok = .false.
+   endif
+
+   if (.not. ok) then
+      write(string1,*) 'state variable ', trim(get_variable_name(domain_id, ivar)), &
+                       ' has ', ndims, ' dimensions'
+      if (ndims == 2 .or. ndims == 3) then
+         write(string2,*) 'dimension lengths ', dsize(1:ndims)
+      else
+         write(string2,*) 'only 2D and 3D state variables are supported'
+      endif
+      write(string3,*) 'expected (Nx, Ny) or (Nx, Ny, Nz) = ', Nx, Ny, Nz
+      call error_handler(E_ERR, 'check_state_dimensions', string1, &
+                         source, revision, revdate, text2=string2, text3=string3)
+   endif
+
+enddo
+
+end subroutine check_state_dimensions
 
 
 !------------------------------------------------------------
