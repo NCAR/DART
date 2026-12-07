@@ -64,7 +64,7 @@ use default_model_mod,     only : nc_write_model_vars, adv_1step,          &
 
 use xyz_location_mod, only : xyz_location_type, xyz_set_location, xyz_get_location,         &
                              xyz_get_close_type, xyz_get_close_init, xyz_get_close_destroy, &
-                             xyz_find_nearest, xyz_use_great_circle_dist
+                             xyz_find_nearest
 
 use    utilities_mod, only : register_module, error_handler, get_unit,         &
                              E_ERR, E_WARN, E_MSG, E_ALLMSG, logfileunit,      &
@@ -6365,9 +6365,6 @@ enddo
 
 ! get 2nd arg from max dcEdge.
 call xyz_get_close_init(cc_gc, dxmax, nCells, cell_locs)
-
-if (.not. global_grid) &
-   call xyz_use_great_circle_dist(radius)
 
 end subroutine init_closest_center
 
