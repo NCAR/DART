@@ -184,6 +184,11 @@
                                   'PSURF_CUR', 'QTY_SEA_SURFACE_PRESSURE ', 'UPDATE'
   /
 
+&quad_interpolate_nml
+   do_rotate = .false.
+   debug     = 0
+  /
+
 &location_nml
    horiz_dist_only             = .true.
    vert_normalization_pressure = 100000.0
