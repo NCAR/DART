@@ -943,7 +943,38 @@ SELECT CASE (obs_type)
 END SELECT
 
 ! finally the interpolation for all sea ice kinds
-if (cat_signal == -3 ) then
+
+!Fei--------need aicen and fyn-----------------------------------
+!special treatment to calculate the aggregate fy = sum(aicen*fyn)/aice
+if (cat_signal == -2) then
+   temp = 0.0_r8
+   temp1= 0.0_r8
+   do icat = 1,Ncat
+      !reads in aicen 
+      cat_signal_interm = 1
+      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_CONCENTR))
+      base_offset = base_offset + (icat-1) * Nx * Ny
+      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_conc, istatus)
+      !reads in fyn
+      cat_signal_interm = 1
+      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_FY))
+      base_offset = base_offset + (icat-1) * Nx * Ny
+      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_fy, istatus)
+   temp = temp + expected_conc * expected_fy  !sum(aicen*fyn) = FY % over ice
+   temp1= temp1+ expected_conc                        !sum(aicen) = aice
+  
+      if (any(expected_conc<0.0) .or. any(expected_conc>1.0))then
+      print*,'obstype FY expected sicn:',expected_conc
+      print*,'FY sicn lat lon:',llat,llon
+      endif
+      if (any(expected_fy>1.0) .or. any(expected_fy<0.0)) then
+      print*,'obstype FY expected fyn:',expected_fy,llat,llon
+      print*,'FY fyn lat lon:',llat,llon
+      endif
+
+   end do 
+   expected_obs = temp/max(temp1,1.0e-8)  !sum(aicen*fyn)/aice = FY % in the gridcell
+else if (cat_signal == -3 ) then
    temp = 0.0_r8
    temp1= 0.0_r8
    do icat = 1,Ncat
