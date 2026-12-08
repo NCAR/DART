@@ -4,15 +4,14 @@
 
 module model_mod
 
-use        types_mod, only : i4, r8, i8, MISSING_R8, metadatalength, vtablenamelength
+use        types_mod, only : i4, r8, i8, MISSING_R8, metadatalength
 use time_manager_mod, only : time_type, set_calendar_type, get_time, set_date, get_date
-use     location_mod, only : location_type, get_close_type, get_close_obs, get_dist, &
+use     location_mod, only : location_type, get_close_type, get_close_obs, get_close_state, &
                              convert_vertical_obs, convert_vertical_state, &
-                             set_location, VERTISLEVEL, get_location, &
-                             loc_get_close_state => get_close_state
+                             set_location, VERTISLEVEL, get_location
 use    utilities_mod, only : error_handler, E_ERR, E_MSG, logfileunit, &
                              nmlfileunit, do_output, do_nml_file, do_nml_term, &
-                             find_namelist_in_file, check_namelist_read,to_upper
+                             find_namelist_in_file, check_namelist_read
 use netcdf_utilities_mod, only : nc_add_global_attribute, nc_synchronize_file, &
                                  nc_add_global_creation_time, nc_begin_define_mode, &
                                  nc_end_define_mode, nc_define_dimension, &
@@ -22,11 +21,13 @@ use netcdf_utilities_mod, only : nc_add_global_attribute, nc_synchronize_file, &
 use ensemble_manager_mod, only : ensemble_type
 use distributed_state_mod, only : get_state
 use default_model_mod, only : pert_model_copies, nc_write_model_vars, init_conditions, &
-                              init_time, adv_1step, shortest_time_between_assimilations
+                              init_time, adv_1step, shortest_time_between_assimilations, &
+                              parse_variables, state_var_type, MAX_STATE_VARIABLE_FIELDS
 use         dart_cice_mod, only : get_horiz_grid_dims, get_ncat_dim, read_horiz_grid
 use   state_structure_mod, only : state_structure_info,get_index_start, get_num_variables, &
                                   get_dart_vector_index, get_model_variable_indices, &
-                                  get_varid_from_kind, add_domain, get_domain_size
+                                  get_varid_from_kind, add_domain, get_domain_size, &
+                                  get_varid_from_varname
 use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &
                                   QTY_SEAICE_AGREG_VOLUME    , &
                                   QTY_SEAICE_AGREG_SNOWVOLUME, &
@@ -75,10 +76,7 @@ use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &
                                   QTY_SEAICE_FY              , &
                                   QTY_SEAICE_AGREG_FY        , &
                                   QTY_SEAICE_AGREG_SURFACETEMP,&
-                                  get_index_for_quantity     , &
                                   get_name_for_quantity
-
-use netcdf, only : NF90_MAX_NAME
 
 implicit none
 private
@@ -116,17 +114,6 @@ character(len=512) :: string1
 character(len=512) :: string2
 character(len=512) :: string3
 
-! DART state vector contents are specified in the input.nml:&model_nml namelist.
-integer, parameter :: max_state_variables = 10
-integer, parameter :: num_state_table_columns = 3
-character(len=vtablenamelength) :: variable_table( max_state_variables, num_state_table_columns )
-integer :: state_kinds_list( max_state_variables )
-logical :: update_var_list( max_state_variables )
-
-integer, parameter :: VAR_NAME_INDEX = 1
-integer, parameter :: VAR_QTY_INDEX = 2
-integer, parameter :: VAR_UPDATE_INDEX = 3
-
 integer(i8) :: model_size
 
 real(r8), allocatable :: TLAT(:), TLON(:)
@@ -135,11 +122,12 @@ type(time_type) :: model_time, model_timestep
 
 integer :: Nx=-1
 integer :: Ncat=-1
-integer :: domain_id,nfields
+integer :: domain_id
 
 ! Items in the model_nml
+! DART state vector contents are specified in the input.nml:&model_nml namelist.
 real(r8) :: model_perturbation_amplitude = 0.01
-character(len=metadatalength) :: model_state_variables(max_state_variables * num_state_table_columns ) = ' '
+character(len=metadatalength) :: model_state_variables(MAX_STATE_VARIABLE_FIELDS) = ' '
 integer  :: debug = 1
 integer  :: grid_oi = 3
 
@@ -160,6 +148,7 @@ contains
 subroutine static_init_model()
 
 integer  :: iunit, io, ss, dd
+type(state_var_type) :: state_vars
 
 if ( module_initialized ) return ! only need to do this once
  
@@ -184,8 +173,11 @@ call error_handler(E_MSG, 'static_init_model', string1, source)
 call get_horiz_grid_dims(Nx)
 call get_ncat_dim(Ncat)
 
-call verify_state_variables(model_state_variables, nfields, variable_table, &
-                            state_kinds_list, update_var_list)
+state_vars = parse_variables(model_state_variables)
+if (state_vars%nvars < 1) then
+   string1 = 'model_nml:model_state_variables not specified'
+   call error_handler(E_ERR, 'static_init_model', string1, source)
+endif
 
 allocate(TLAT(Nx), TLON(Nx))
 
@@ -194,10 +186,7 @@ call read_horiz_grid(Nx, TLAT, TLON)
 if (do_output()) write(logfileunit, *) 'Using grid : Nx, Ncat = ', Nx, Ncat
 if (do_output()) write(*, *) 'Using grid : Nx, Ncat = ', Nx, Ncat
 
-domain_id = add_domain('cice.r.nc', nfields, &
-                       var_names = variable_table(1:nfields, VAR_NAME_INDEX), &
-                       kind_list = state_kinds_list(1:nfields), &
-                       update_list = update_var_list(1:nfields))
+domain_id = add_domain('cice.r.nc', state_vars)
 
 if (debug > 2) call state_structure_info(domain_id)
 
@@ -274,7 +263,7 @@ endif
 ! aggregate quantity or not (cat_signal < 1 for aggregate quantities)
 select case (obs_qty)
    case (QTY_SEAICE_AGREG_THICKNESS )
-      if (any(variable_table(:,1)=='hi')) then
+      if (get_varid_from_varname(domain_id, 'hi') > 0) then
         cat_signal = 1 ! If hi is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
         base_offset = cat_index
@@ -284,7 +273,7 @@ select case (obs_qty)
         base_offset = 1
       endif
    case (QTY_SEAICE_AGREG_SNOWDEPTH )
-      if (any(variable_table(:,1)=='hs')) then
+      if (get_varid_from_varname(domain_id, 'hs') > 0) then
         cat_signal = 1 ! If hs is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
         base_offset = cat_index
@@ -306,7 +295,7 @@ select case (obs_qty)
       set_obsqty = obs_qty
       base_offset = 1
    case (QTY_SEAICE_AGREG_SURFACETEMP)
-      if (any(variable_table(:,1)=='Tsfc')) then
+      if (get_varid_from_varname(domain_id, 'Tsfc') > 0) then
         cat_signal = 1 ! If Tsfc is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
         base_offset = cat_index
@@ -550,134 +539,6 @@ call nc_put_variable(ncid, 'TLAT', TLAT, routine)
 call nc_synchronize_file(ncid)
 
 end subroutine nc_write_model_atts
-
-!------------------------------------------------------------------
-
-subroutine verify_state_variables(state_variables, ngood, table, kind_list, update_var)
-
-character(len=*),  intent(inout) :: state_variables(:)
-integer,           intent(out) :: ngood
-character(len=*),  intent(out) :: table(:,:)
-integer,           intent(out) :: kind_list(:)   ! kind number
-logical, optional, intent(out) :: update_var(:) ! logical update
-
-integer :: nrows, i
-character(len=NF90_MAX_NAME) :: varname, dartstr, update
-
-if ( .not. module_initialized ) call static_init_model
-
-nrows = size(table,1)
-
-ngood = 0
-
-! Including this check as well because the conditionals below do not pass and cause the
-! code to error out when the model_state_variables namelist entry is completely empty
-! (model_state_variables = '')
-if ( state_variables(1) == ' ' ) then ! no model_state_variables namelist entry provided
-   string1 = 'model_nml:model_state_variables not specified'
-   call error_handler(E_ERR, 'verify_state_variables', string1, source)
-endif
-
-MyLoop : do i = 1, nrows
-
-   varname = trim(state_variables(3*i -2))
-   dartstr = trim(state_variables(3*i -1))
-   update  = trim(state_variables(3*i   ))
-
-   call to_upper(update)
-
-   table(i,1) = trim(varname)
-   table(i,2) = trim(dartstr)
-   table(i,3) = trim(update)
-
-   if ( table(i,1) == ' ' .and. table(i,2) == ' ' .and. table(i,3) == ' ') exit MyLoop
-
-   if ( table(i,1) == ' ' .or. table(i,2) == ' ' .or. table(i,3) == ' ' ) then
-      string1 = 'model_nml:model_state_variables not fully specified'
-      call error_handler(E_ERR, 'verify_state_variables', string1, source)
-   endif
-
-   ! Make sure DART kind is valid
-   kind_list(i) = get_index_for_quantity(dartstr)
-   if( kind_list(i)  < 0 ) then
-      write(string1,'(''there is no obs_kind <'',a,''> in obs_kind_mod.f90'')') trim(dartstr)
-      call error_handler(E_ERR, 'verify_state_variables', string1, source)
-   endif
-
-   ! Make sure the update variable has a valid name
-   if ( present(update_var) )then
-      select case (update)
-         case ('UPDATE')
-            update_var(i) = .true.
-         case ('NO_COPY_BACK')
-            update_var(i) = .false.
-         case default
-            write(string1,'(A)')  'only UPDATE or NO_COPY_BACK supported in model_state_variable namelist'
-            write(string2,'(6A)') 'you provided : ', trim(varname), ', ', trim(dartstr), ', ', trim(update)
-            call error_handler(E_ERR, 'verify_state_variables', string1, source, text2=string2)
-      end select
-   endif
-
-   ! Record the contents of the DART state vector
-   if (do_output()) then
-      write(string1,'(A,I2,6A)') 'variable ',i,' is ',trim(varname), ', ', trim(dartstr), ', ', trim(update)
-      call error_handler(E_MSG, 'verify_state_variables', string1, source)
-   endif
-
-   ngood = ngood + 1
-
-enddo MyLoop
-
-end subroutine verify_state_variables
-
-!------------------------------------------------------------------
-! Given a DART location (referred to as "base") and a set of
-! candidate locations & kinds (locs, loc_qtys/indx), returns the
-! subset close to the base, their indices, and their distances to
-! the base
-
-subroutine get_close_state(filt_gc, base_loc, base_type, locs, loc_qtys, loc_indx, &
-                         num_close, close_indices, distances, state_handle)
-
-type(get_close_type), intent(in)    :: filt_gc
-type(location_type),  intent(inout) :: base_loc
-integer,              intent(in)    :: base_type
-type(location_type),  intent(inout) :: locs(:)
-integer,              intent(in)    :: loc_qtys(:)
-integer(i8),          intent(in)    :: loc_indx(:)
-integer,              intent(out)   :: num_close
-integer,              intent(out)   :: close_indices(:)
-real(r8),             intent(out), optional :: distances(:)
-type(ensemble_type),  intent(in),  optional :: state_handle
-
-integer :: t_ind, k
-
-! Initialize variables to missing status
-num_close = 0
-close_indices = -99
-if (present(distances)) distances(:) = 1.0e9   !something big and positive (far away)
-
-! Get all the potentially close obs but no dist (optional argument dist(:)
-! is not present) This way, we are decreasing the number of distance
-! computations that will follow.  This is a horizontal-distance operation and
-! we don't need to have the relevant vertical coordinate information yet
-! (for obs).
-call loc_get_close_state(filt_gc, base_loc, base_type, locs, loc_qtys, loc_indx, &
-                         num_close, close_indices)
-
-! Loop over potentially close subset of obs priors or state variables
-if (present(distances)) then
-   do k = 1, num_close
-
-      t_ind = close_indices(k)
-
-      ! if dry land, leave original 1e9 value.  otherwise, compute real dist.
-      distances(k) = get_dist(base_loc,      locs(t_ind), &
-                                 base_type, loc_qtys(t_ind))
-   enddo
-endif
-
-end subroutine get_close_state
 
 !------------------------------------------------------------------
 
