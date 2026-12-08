@@ -154,10 +154,10 @@ integer, parameter :: QUAD_LOCATED_CELL_CORNERS  =   4
 integer, parameter :: QUAD_INTERP_BILINEAR = 1
 integer, parameter :: QUAD_INTERP_IDW      = 2
 
-! classification of quads with respect to the geographic poles
-integer, parameter :: POLE_QUAD_NONE     = 0
-integer, parameter :: POLE_QUAD_EDGE     = 1  ! a pole lies on (or very near) a side
-integer, parameter :: POLE_QUAD_INTERIOR = 2  ! a pole lies inside the quad
+! where a geographic pole is relative to a quad (see classify_pole_quad)
+integer, parameter :: POLE_OUTSIDE_QUAD = 0  ! not a pole quad
+integer, parameter :: POLE_ON_QUAD_EDGE = 1  ! a pole is on a side or at a corner
+integer, parameter :: POLE_INSIDE_QUAD  = 2  ! a pole is inside the quad
 
 ! quad_lon_lat_locate return codes for locations in pole quads
 integer, parameter :: QUAD_STATUS_POLE_EDGE     = 4
@@ -277,11 +277,12 @@ type quad_irreg_grid_coords
    ! these replace u_dipole_xxx and t_dipole_xxx
 
    ! quads left out of the search because they contain or touch a pole
-   ! (only filled if exclude_pole_quads is true).  lower left indices and kind.
+   ! (only filled if exclude_pole_quads is true): lower left indices, and
+   ! where the pole is (POLE_ON_QUAD_EDGE or POLE_INSIDE_QUAD).
    integer :: num_pole_quads = 0
    integer, allocatable :: pole_quad_lon(:)
    integer, allocatable :: pole_quad_lat(:)
-   integer, allocatable :: pole_quad_kind(:)
+   integer, allocatable :: pole_position(:)
 
 end type quad_irreg_grid_coords
 
@@ -581,7 +582,7 @@ if (allocated(interp_handle%ii%grid_lon_list)) deallocate(interp_handle%ii%grid_
 if (allocated(interp_handle%ii%grid_lat_list)) deallocate(interp_handle%ii%grid_lat_list)
 if (allocated(interp_handle%ii%pole_quad_lon))  deallocate(interp_handle%ii%pole_quad_lon)
 if (allocated(interp_handle%ii%pole_quad_lat))  deallocate(interp_handle%ii%pole_quad_lat)
-if (allocated(interp_handle%ii%pole_quad_kind)) deallocate(interp_handle%ii%pole_quad_kind)
+if (allocated(interp_handle%ii%pole_position)) deallocate(interp_handle%ii%pole_position)
 interp_handle%ii%num_pole_quads = 0
 
 if (allocated(interp_handle%opt%grid_mask)) deallocate(interp_handle%opt%grid_mask)
@@ -773,7 +774,7 @@ character(len=*), parameter :: routine = 'init_irreg_interp'
 integer, allocatable :: fill_pos(:,:)
 
 real(r8) :: u_c_lons(4), u_c_lats(4)
-integer  :: i, j, nx, ny, nrx, nry, npole, kind
+integer  :: i, j, nx, ny, nrx, nry, npole, pole_pos
 integer  :: reg_lon_ind(2), reg_lat_ind(2), u_total
 logical  :: cyclic
 integer  :: xlim
@@ -824,23 +825,23 @@ if (h%opt%exclude_pole_quads) then
    npole = 0
    do i = 1, xlim
       do j = 1, ny - 1
-         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, kind)) cycle
-         if (kind /= POLE_QUAD_NONE) npole = npole + 1
+         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+         if (pole_pos /= POLE_OUTSIDE_QUAD) npole = npole + 1
       enddo
    enddo
 
-   allocate(h%ii%pole_quad_lon(npole), h%ii%pole_quad_lat(npole), h%ii%pole_quad_kind(npole))
+   allocate(h%ii%pole_quad_lon(npole), h%ii%pole_quad_lat(npole), h%ii%pole_position(npole))
 
    do i = 1, xlim
       do j = 1, ny - 1
-         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, kind)) cycle
-         if (kind == POLE_QUAD_NONE) cycle
+         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+         if (pole_pos == POLE_OUTSIDE_QUAD) cycle
          h%ii%num_pole_quads = h%ii%num_pole_quads + 1
          h%ii%pole_quad_lon( h%ii%num_pole_quads) = i
          h%ii%pole_quad_lat( h%ii%num_pole_quads) = j
-         h%ii%pole_quad_kind(h%ii%num_pole_quads) = kind
+         h%ii%pole_position(h%ii%num_pole_quads) = pole_pos
          if (debug > 0) then
-            write(string1,*)'pole quad (i, j, kind): ', i, j, kind
+            write(string1,*)'pole quad (i, j, pole_pos): ', i, j, pole_pos
             call error_handler(E_MSG, routine, string1)
          endif
       enddo
@@ -859,8 +860,8 @@ h%ii%grid_num = 0
 do i = 1, xlim
    ! There's no wraparound in y, one box less than grid boundaries
    do j = 1, ny - 1
-      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, kind)) cycle
-      call reg_box_overlap(h, u_c_lons, u_c_lats, kind == POLE_QUAD_INTERIOR, &
+      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+      call reg_box_overlap(h, u_c_lons, u_c_lats, pole_pos == POLE_INSIDE_QUAD, &
                            reg_lon_ind, reg_lat_ind)
       call count_reg_overlaps(h%ii%grid_num, reg_lon_ind, reg_lat_ind, nrx, nry)
    enddo
@@ -907,8 +908,8 @@ fill_pos = h%ii%grid_start
 
 do i = 1, xlim
    do j = 1, ny - 1
-      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, kind)) cycle
-      call reg_box_overlap(h, u_c_lons, u_c_lats, kind == POLE_QUAD_INTERIOR, &
+      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+      call reg_box_overlap(h, u_c_lons, u_c_lats, pole_pos == POLE_INSIDE_QUAD, &
                            reg_lon_ind, reg_lat_ind)
       call fill_reg_lists(fill_pos, h%ii%grid_lon_list, h%ii%grid_lat_list, &
                           reg_lon_ind, reg_lat_ind, nrx, nry, i, j)
@@ -935,20 +936,21 @@ end subroutine init_irreg_interp
 !------------------------------------------------------------
 !> Returns .true. if quad (i,j) has all corners valid (not masked) and
 !> its corner locations can be found.  Also returns the corner lons/lats
-!> and how the quad relates to the poles (POLE_QUAD_NONE, _EDGE, _INTERIOR).
+!> and where a pole is relative to the quad (POLE_OUTSIDE_QUAD,
+!> POLE_ON_QUAD_EDGE or POLE_INSIDE_QUAD).
 
-function valid_quad(h, i, j, x_corners, y_corners, kind)
+function valid_quad(h, i, j, x_corners, y_corners, pole_pos)
 
 type(quad_interp_handle), intent(in)  :: h
 integer,                  intent(in)  :: i, j
 real(r8),                 intent(out) :: x_corners(4), y_corners(4)
-integer,                  intent(out) :: kind
+integer,                  intent(out) :: pole_pos
 logical                               :: valid_quad
 
 integer :: istatus
 
 valid_quad = .false.
-kind = POLE_QUAD_NONE
+pole_pos = POLE_OUTSIDE_QUAD
 
 if (.not. all_corners_valid(h%opt, i, j, h%nlon)) return
 
@@ -959,7 +961,7 @@ call get_quad_corners(h%ii%lats_2d, i, j, h%opt%spans_lon_zero, h%opt%pole_wrap,
                       h%nlon, h%nlat, y_corners, istatus)
 if (istatus /= 0) return
 
-kind = pole_quad_kind(x_corners, y_corners)
+pole_pos = classify_pole_quad(x_corners, y_corners)
 valid_quad = .true.
 
 end function valid_quad
@@ -969,51 +971,51 @@ end function valid_quad
 !> and not a pole quad if the handle excludes pole quads.
 !> Used by both passes of init_irreg_interp so they always agree.
 
-function searchable_quad(h, i, j, x_corners, y_corners, kind)
+function searchable_quad(h, i, j, x_corners, y_corners, pole_pos)
 
 type(quad_interp_handle), intent(in)  :: h
 integer,                  intent(in)  :: i, j
 real(r8),                 intent(out) :: x_corners(4), y_corners(4)
-integer,                  intent(out) :: kind
+integer,                  intent(out) :: pole_pos
 logical                               :: searchable_quad
 
-searchable_quad = valid_quad(h, i, j, x_corners, y_corners, kind)
+searchable_quad = valid_quad(h, i, j, x_corners, y_corners, pole_pos)
 if (.not. searchable_quad) return
 
-if (h%opt%exclude_pole_quads .and. kind /= POLE_QUAD_NONE) searchable_quad = .false.
+if (h%opt%exclude_pole_quads .and. pole_pos /= POLE_OUTSIDE_QUAD) searchable_quad = .false.
 
 end function searchable_quad
 
 !------------------------------------------------------------
-!> Classify a quad with respect to the geographic poles.
+!> Returns where a geographic pole is relative to a quad.
 !>
-!> POLE_QUAD_EDGE:     a pole is on the boundary of the quad: either a corner
-!>                     is at the pole (latitude within POLE_EDGE_TOLERANCE of
-!>                     +/-90), or two adjacent corners are (within
-!>                     POLE_EDGE_TOLERANCE) 180 degrees apart in longitude,
-!>                     so that side passes over a pole.
-!> POLE_QUAD_INTERIOR: going around the corners the longitude changes by a
-!>                     full turn (winding number not zero), so a pole is
-!>                     inside the quad.
-!> POLE_QUAD_NONE:     otherwise.
+!> POLE_ON_QUAD_EDGE: a pole is on the boundary of the quad: either a corner
+!>                    is at the pole (latitude within POLE_EDGE_TOLERANCE of
+!>                    +/-90), or two adjacent corners are (within
+!>                    POLE_EDGE_TOLERANCE) 180 degrees apart in longitude,
+!>                    so that side passes over a pole.
+!> POLE_INSIDE_QUAD:  going around the corners the longitude changes by a
+!>                    full turn (winding number not zero), so a pole is
+!>                    inside the quad.
+!> POLE_OUTSIDE_QUAD: otherwise.
 !>
 !> The corner-at-pole check comes first: the longitude of a node at the pole
 !> is arbitrary, so the longitude tests below are meaningless for that quad.
 
-function pole_quad_kind(x_corners, y_corners)
+function classify_pole_quad(x_corners, y_corners)
 
 real(r8), intent(in) :: x_corners(4)   ! corner longitudes
 real(r8), intent(in) :: y_corners(4)   ! corner latitudes
-integer              :: pole_quad_kind
+integer              :: classify_pole_quad
 
 integer  :: i, ip1
 real(r8) :: dlon, winding
 
-pole_quad_kind = POLE_QUAD_NONE
+classify_pole_quad = POLE_OUTSIDE_QUAD
 winding = 0.0_r8
 
 if (any(abs(y_corners) >= 90.0_r8 - POLE_EDGE_TOLERANCE)) then
-   pole_quad_kind = POLE_QUAD_EDGE
+   classify_pole_quad = POLE_ON_QUAD_EDGE
    return
 endif
 
@@ -1021,15 +1023,15 @@ do i = 1, 4
    ip1 = mod(i, 4) + 1
    dlon = lon_dist(x_corners(i), x_corners(ip1))
    if (abs(dlon) >= 180.0_r8 - POLE_EDGE_TOLERANCE) then
-      pole_quad_kind = POLE_QUAD_EDGE
+      classify_pole_quad = POLE_ON_QUAD_EDGE
       return
    endif
    winding = winding + dlon
 enddo
 
-if (abs(winding) > 180.0_r8) pole_quad_kind = POLE_QUAD_INTERIOR
+if (abs(winding) > 180.0_r8) classify_pole_quad = POLE_INSIDE_QUAD
 
-end function pole_quad_kind
+end function classify_pole_quad
 
 !------------------------------------------------------------
 !> For a location that was not found in any searchable quad, check the
@@ -1044,16 +1046,16 @@ integer                              :: pole_quad_status
 
 integer  :: k
 real(r8) :: x_corners(4), y_corners(4)
-integer  :: kind
+integer  :: pole_pos
 
 pole_quad_status = 1
 
 do k = 1, h%ii%num_pole_quads
    if (.not. valid_quad(h, h%ii%pole_quad_lon(k), h%ii%pole_quad_lat(k), &
-                        x_corners, y_corners, kind)) cycle
+                        x_corners, y_corners, pole_pos)) cycle
 
    if (in_pole_quad(lon, lat, x_corners, y_corners)) then
-      if (h%ii%pole_quad_kind(k) == POLE_QUAD_INTERIOR) then
+      if (h%ii%pole_position(k) == POLE_INSIDE_QUAD) then
          pole_quad_status = QUAD_STATUS_POLE_INTERIOR
       else
          pole_quad_status = QUAD_STATUS_POLE_EDGE
