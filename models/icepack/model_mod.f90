@@ -12,11 +12,13 @@ use     location_mod, only : location_type, get_close_type, get_close_obs, get_d
                              loc_get_close_state => get_close_state
 use    utilities_mod, only : error_handler, E_ERR, E_MSG, logfileunit, &
                              nmlfileunit, do_output, do_nml_file, do_nml_term, &
-                             find_namelist_in_file, check_namelist_read,to_upper, &
-                             file_exist
+                             find_namelist_in_file, check_namelist_read,to_upper
 use netcdf_utilities_mod, only : nc_add_global_attribute, nc_synchronize_file, &
                                  nc_add_global_creation_time, nc_begin_define_mode, &
-                                 nc_end_define_mode, nc_check
+                                 nc_end_define_mode, nc_define_dimension, &
+                                 nc_define_real_variable, nc_put_variable, &
+                                 nc_open_file_readonly, nc_get_global_attribute, &
+                                 nc_close_file
 use ensemble_manager_mod, only : ensemble_type
 use distributed_state_mod, only : get_state
 use default_model_mod, only : pert_model_copies, nc_write_model_vars, init_conditions, &
@@ -76,7 +78,7 @@ use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &
                                   get_index_for_quantity     , &
                                   get_name_for_quantity
 
-use netcdf
+use netcdf, only : NF90_MAX_NAME
 
 implicit none
 private
@@ -440,7 +442,7 @@ real(r8),            intent(out) :: expected_obs(ens_size)
 integer,             intent(out) :: istatus(ens_size)
 
 real(r8) :: work_expected_obs(ens_size)
-integer  :: var_id, iterations, Niterations
+integer  :: var_id, iterations, Niterations, next_offset
 integer(i8) :: state_index
 
 if ( .not. module_initialized ) call static_init_model
@@ -461,16 +463,17 @@ endif
 
 work_expected_obs = 0.0_r8
 expected_obs = 0.0_r8
+next_offset = offset
 
 do iterations = 1, Niterations
 
    ! Get the dart index for the given var at the specified iloc (grid_oi) and jloc (category (offset))
-   state_index = get_dart_vector_index(grid_oi,int(offset,i4),1, domain_id, var_id)
+   state_index = get_dart_vector_index(grid_oi,int(next_offset,i4),1, domain_id, var_id)
    
    work_expected_obs = get_state(state_index,state_handle)
    expected_obs = expected_obs+work_expected_obs
 
-   offset = iterations + 1 ! increment offset to next category layer for aggregation
+   next_offset = iterations + 1 ! increment offset to next category layer for aggregation
 
 enddo
 end subroutine lon_lat_interpolate
@@ -523,16 +526,9 @@ subroutine nc_write_model_atts(ncid, domain_id)
 integer, intent(in) :: ncid      ! netCDF file identifier
 integer, intent(in) :: domain_id
 
-integer :: NGridDimID
-integer :: tlonVarID, tlatVarID
-
-character(len=256) :: filename
+character(len=*), parameter :: routine = 'nc_write_model_atts'
 
 if ( .not. module_initialized ) call static_init_model
-
-! put file into define mode.
-
-write(filename,*) 'ncid', ncid
 
 call nc_begin_define_mode(ncid)
 
@@ -541,22 +537,14 @@ call nc_add_global_creation_time(ncid)
 call nc_add_global_attribute(ncid, "model_source", source )
 call nc_add_global_attribute(ncid, "model", "CICE-SCM")
 
-call nc_check(nf90_def_dim(ncid, name='ni', &
-       len = Nx, dimid = NGridDimID),'nc_write_model_atts', 'ni def_dim '//trim(filename))
-
-call nc_check(nf90_def_var(ncid,name='TLON', xtype=nf90_real, &
-              dimids=(/ NGridDimID /), varid=tlonVarID),&
-              'nc_write_model_atts', 'TLON def_var '//trim(filename))
-call nc_check(nf90_def_var(ncid,name='TLAT', xtype=nf90_real, &
-              dimids=(/ NGridDimID /), varid=tlatVarID),&
-              'nc_write_model_atts', 'TLAT def_var '//trim(filename))
+call nc_define_dimension(ncid, 'ni', Nx, routine)
+call nc_define_real_variable(ncid, 'TLON', 'ni', routine)
+call nc_define_real_variable(ncid, 'TLAT', 'ni', routine)
 
 call nc_end_define_mode(ncid)
 
-call nc_check(nf90_put_var(ncid, tlonVarID, TLON ), &
-             'nc_write_model_atts', 'TLON put_var '//trim(filename))
-call nc_check(nf90_put_var(ncid, tlatVarID, TLAT ), &
-             'nc_write_model_atts', 'TLAT put_var '//trim(filename))
+call nc_put_variable(ncid, 'TLON', TLON, routine)
+call nc_put_variable(ncid, 'TLAT', TLAT, routine)
 
 ! Flush the buffer and leave netCDF file open
 call nc_synchronize_file(ncid)
@@ -707,23 +695,18 @@ integer :: hour     , & ! hour of the day, needed for dart set_date
            minute   , & ! minute of the hour, needed for dart set_date
            secthismin
 
+character(len=*), parameter :: routine = 'read_model_time'
+
 if ( .not. module_initialized ) call static_init_model
 
-if ( .not. file_exist(filename) ) then
-   write(string1,*) 'cannot open file ', trim(filename),' for reading.'
-   call error_handler(E_ERR, 'read_model_time', string1, source)
-endif
+ncid = nc_open_file_readonly(filename, routine)
 
-call nc_check( nf90_open(trim(filename), NF90_NOWRITE, ncid), &
-                  'read_model_time', 'open '//trim(filename))
-call nc_check( nf90_get_att(ncid, NF90_GLOBAL, 'nyr'  , nyr), &
-                  'read_model_time', 'get_att nyr')
-call nc_check( nf90_get_att(ncid, NF90_GLOBAL, 'month' , month), &
-                  'read_model_time', 'get_att month')
-call nc_check( nf90_get_att(ncid, NF90_GLOBAL, 'mday'   , mday), &
-                  'read_model_time', 'get_att mday')
-call nc_check( nf90_get_att(ncid, NF90_GLOBAL, 'sec', sec), &
-                  'read_model_time', 'get_att sec')
+call nc_get_global_attribute(ncid, 'nyr',   nyr,   routine, filename)
+call nc_get_global_attribute(ncid, 'month', month, routine, filename)
+call nc_get_global_attribute(ncid, 'mday',  mday,  routine, filename)
+call nc_get_global_attribute(ncid, 'sec',   sec,   routine, filename)
+
+call nc_close_file(ncid, routine, filename)
 
 if (nyr == 0) then
   call error_handler(E_ERR, 'read_model_time', &
