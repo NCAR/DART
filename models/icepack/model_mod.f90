@@ -445,7 +445,11 @@ if ( .not. module_initialized ) call static_init_model
 
 istatus = 0
 
-var_id = get_varid_from_kind(qty)
+var_id = get_varid_from_kind(domain_id, qty)
+if (var_id < 0) then
+   istatus = 16   ! QTY not in state
+   return
+endif
 
 if ( cat_signal < 1 )  then
    Niterations = Ncat ! only iterate if aggregating over all categories
