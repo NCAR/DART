@@ -48,8 +48,9 @@
 !> interp_method argument to init_quad_interp().
 !>
 !> Pole quads (fully irregular grids only): a quad whose sides wind around a
-!> geographic pole (the pole is inside the quad), or that has a side passing
-!> over a pole (adjacent corners 180 degrees apart in longitude), cannot be
+!> geographic pole (the pole is inside the quad), that has a side passing
+!> over a pole (adjacent corners 180 degrees apart in longitude), or that has
+!> a corner at a pole (where the corner longitude is meaningless), cannot be
 !> handled by the lon/lat-space search or the bilinear interpolation.  If the
 !> handle is created with exclude_pole_quads=.true., these quads are left out of
 !> the search, and a location inside one fails with QUAD_STATUS_POLE_EDGE or
@@ -61,7 +62,8 @@
 !>    0  success
 !>    1  location is not inside any valid quad
 !>    2  no neighbor quad index (grid edge of a regional grid)
-!>    4  location is inside a quad with a pole on one of its sides (QUAD_STATUS_POLE_EDGE)
+!>    4  location is inside a quad with a pole on one of its sides or at a
+!>       corner (QUAD_STATUS_POLE_EDGE)
 !>    5  location is inside a quad which contains a pole (QUAD_STATUS_POLE_INTERIOR)
 
 module quad_utils_mod
@@ -957,7 +959,7 @@ call get_quad_corners(h%ii%lats_2d, i, j, h%opt%spans_lon_zero, h%opt%pole_wrap,
                       h%nlon, h%nlat, y_corners, istatus)
 if (istatus /= 0) return
 
-kind = pole_quad_kind(x_corners)
+kind = pole_quad_kind(x_corners, y_corners)
 valid_quad = .true.
 
 end function valid_quad
@@ -985,17 +987,23 @@ end function searchable_quad
 !------------------------------------------------------------
 !> Classify a quad with respect to the geographic poles.
 !>
-!> POLE_QUAD_EDGE:     two adjacent corners are (within POLE_EDGE_TOLERANCE)
-!>                     180 degrees apart in longitude, so that side passes
-!>                     over a pole.
+!> POLE_QUAD_EDGE:     a pole is on the boundary of the quad: either a corner
+!>                     is at the pole (latitude within POLE_EDGE_TOLERANCE of
+!>                     +/-90), or two adjacent corners are (within
+!>                     POLE_EDGE_TOLERANCE) 180 degrees apart in longitude,
+!>                     so that side passes over a pole.
 !> POLE_QUAD_INTERIOR: going around the corners the longitude changes by a
 !>                     full turn (winding number not zero), so a pole is
 !>                     inside the quad.
 !> POLE_QUAD_NONE:     otherwise.
+!>
+!> The corner-at-pole check comes first: the longitude of a node at the pole
+!> is arbitrary, so the longitude tests below are meaningless for that quad.
 
-function pole_quad_kind(x_corners)
+function pole_quad_kind(x_corners, y_corners)
 
 real(r8), intent(in) :: x_corners(4)   ! corner longitudes
+real(r8), intent(in) :: y_corners(4)   ! corner latitudes
 integer              :: pole_quad_kind
 
 integer  :: i, ip1
@@ -1003,6 +1011,11 @@ real(r8) :: dlon, winding
 
 pole_quad_kind = POLE_QUAD_NONE
 winding = 0.0_r8
+
+if (any(abs(y_corners) >= 90.0_r8 - POLE_EDGE_TOLERANCE)) then
+   pole_quad_kind = POLE_QUAD_EDGE
+   return
+endif
 
 do i = 1, 4
    ip1 = mod(i, 4) + 1

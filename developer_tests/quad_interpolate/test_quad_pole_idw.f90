@@ -14,6 +14,8 @@ program test_quad_pole_idw
 !  - inverse distance weighting (QUAD_INTERP_IDW) matches a reference that uses
 !    location_mod get_dist (the calculation CICE did in its own model_mod).
 !  - a masked grid point stops interpolation in the quads that use it.
+!  - on a grid with a node exactly on a pole, the quads around that node are
+!    pole quads (QUAD_STATUS_POLE_EDGE), whatever longitude the node has.
 !
 ! The grids are regular in a rotated lon/lat frame whose pole is at
 ! geographic (lon=0, lat=LAT_P).  The geographic North Pole is then at rotated
@@ -38,9 +40,11 @@ real(r8), parameter :: LAT_P = 60.0_r8             ! geographic lat of the rotat
 integer,  parameter :: ens_size = 3
 integer,  parameter :: num_samples = 20000
 
-type(quad_interp_handle) :: t_h, u_h, t_bilin, t_mask
+type(quad_interp_handle) :: t_h, u_h, t_bilin, t_mask, p_h
 
 real(r8) :: tlon(nx, ny), tlat(nx, ny), ulon(nx, ny), ulat(nx, ny)
+real(r8) :: plon(nx, ny), plat(nx, ny)
+integer  :: npole_nodes
 real(r8) :: tdata(nx, ny, ens_size)
 logical  :: mask(nx, ny)
 
@@ -209,10 +213,58 @@ do i = 19, 20
    enddo
 enddo
 
+! ------------------------------------------------------------------
+! test 7: a grid with a node exactly on each geographic pole.  The North
+! Pole is at rotated (180, LAT_P) and the South Pole at rotated
+! (0, -LAT_P), so a grid with nodes at rotated lat -90 + j*dlat has a node
+! on each pole.  The longitude of a node at a pole is arbitrary: set it to
+! an odd value to check that the classification does not depend on it.
+! The 4 quads around each pole node must be pole quads (status 4).
+! ------------------------------------------------------------------
+do i = 1, nx
+   do j = 1, ny
+      call rot2geo(i*dlon, -90.0_r8 + j*dlat, theta, plon(i,j), plat(i,j))
+   enddo
+enddo
+
+npole_nodes = 0
+do i = 1, nx
+   do j = 1, ny
+      if (abs(plat(i,j)) > 89.9999_r8) then
+         npole_nodes = npole_nodes + 1
+         plon(i,j) = 123.0_r8 + 100.0_r8 * npole_nodes   ! meaningless at a pole
+      endif
+   enddo
+enddo
+call check(npole_nodes == 2, 'node-on-pole grid has a node on each pole', npole_nodes)
+
+call init_quad_interp(GRID_QUAD_FULLY_IRREGULAR, nx, ny, QUAD_LOCATED_CELL_CENTERS, &
+                      global=.true., spans_lon_zero=.true., pole_wrap=.true., &
+                      interp_handle=p_h, interp_method=QUAD_INTERP_IDW, &
+                      exclude_pole_quads=.true.)
+call set_quad_coords(p_h, plon, plat)
+
+do n = 0, 7
+   lon = n * 45.0_r8 + 5.0_r8
+   do k = -1, 1, 2
+      lat = k * 89.99_r8
+      call quad_lon_lat_locate(p_h, lon, lat, four_lons, four_lats, istatus)
+      call check(istatus == QUAD_STATUS_POLE_EDGE, 'node on pole, near pole: status 4', istatus)
+      lat = k * 88.0_r8
+      call quad_lon_lat_locate(p_h, lon, lat, four_lons, four_lats, istatus)
+      call check(istatus == QUAD_STATUS_POLE_EDGE, 'node on pole, 2 deg from pole: status 4', istatus)
+   enddo
+enddo
+
+! away from the poles the grid works as usual
+call quad_lon_lat_locate(p_h, 30.0_r8, 20.0_r8, four_lons, four_lats, istatus)
+call check(istatus == 0, 'node-on-pole grid, mid latitude: status 0', istatus)
+
 call finalize_quad_interp(t_h)
 call finalize_quad_interp(u_h)
 call finalize_quad_interp(t_bilin)
 call finalize_quad_interp(t_mask)
+call finalize_quad_interp(p_h)
 
 if (nfail == 0) then
    print *, 'test_quad_pole_idw: PASS'

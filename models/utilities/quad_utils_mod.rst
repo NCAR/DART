@@ -214,12 +214,15 @@ Pole Handling
 ^^^^^^^^^^^^^
 
 On a fully irregular global grid (for example a dipole grid with the
-geographic North Pole in the ocean) some quadrilaterals contain a pole, or have
-a side that passes over a pole. The longitude–latitude search and the bilinear
+geographic North Pole in the ocean) some quadrilaterals contain a pole, have
+a side that passes over a pole, or have a corner at a pole. The longitude–latitude search and the bilinear
 interpolation do not work in these quadrilaterals.
 
 A quadrilateral is classified as a pole quadrilateral if:
 
+- a corner is at a pole (latitude within 1.0e-4 degrees of ±90). The longitude
+  of a grid point at a pole has no meaning, so the longitude tests below cannot
+  be used for that quadrilateral.
 - the longitude winds through a full turn going around its corners (a pole is
   inside it), or
 - two adjacent corners are 180 degrees apart in longitude (a pole is on that
@@ -231,7 +234,7 @@ the pole quadrilaterals, using a polar stereographic projection, and
 ``quad_lon_lat_locate`` returns:
 
 - ``QUAD_STATUS_POLE_INTERIOR`` (5) if the pole is inside the quadrilateral, or
-- ``QUAD_STATUS_POLE_EDGE`` (4) if the pole is on a side.
+- ``QUAD_STATUS_POLE_EDGE`` (4) if the pole is on a side or at a corner.
 
 The pole information is stored in each interpolation handle, so several
 handles (for example T and U grids) can be used at the same time.
@@ -245,7 +248,7 @@ For fully irregular grids, ``quad_lon_lat_locate`` returns:
 0  success
 1  the location is not inside any valid quadrilateral
 2  no neighboring grid index (edge of a regional grid)
-4  the location is inside a quadrilateral with a pole on one side
+4  the location is inside a quadrilateral with a pole on a side or corner
 5  the location is inside a quadrilateral that contains a pole
 == ==========================================================================
 
