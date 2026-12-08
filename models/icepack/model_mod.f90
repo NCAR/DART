@@ -237,7 +237,7 @@ real(r8)       :: loc_array(3), llon, llat
 integer(i8)    :: base_offset
 integer        :: cat_index, cat_signal, icat, cat_signal_interm
 real(r8)       :: expected_aggr_conc(ens_size)
-integer        :: set_obsqty
+integer        :: set_obsqty, set_obsqty_aicen
 
 real(r8)       :: expected_conc(ens_size)
 real(r8)       :: expected_tsfc(ens_size)
@@ -254,6 +254,8 @@ llon    = loc_array(1)
 llat    = loc_array(2)
 cat_index = int(loc_array(3))
 
+set_obsqty_aicen = QTY_SEAICE_CONCENTR
+
 if (obs_qty == QTY_SEAICE_CATEGORY) then
    if (cat_index <= Ncat) then
       istatus      = 0
@@ -268,6 +270,7 @@ endif
 ! kinds assigned a cat_signal < 0 require aggregating a 2D var to make a 1D var
 ! base_offset is then set to 1 or to cat_index, depending on whether the obs_qty below is an
 ! aggregate quantity or not (cat_signal < 1 for aggregate quantities)
+select case (obs_qty)
    case (QTY_SEAICE_AGREG_THICKNESS )
       if (any(variable_table(:,1)=='hi')) then
         cat_signal = 1 ! If hi is a state variable, treat as simple 2D var
@@ -363,7 +366,6 @@ if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty 
       !reads in aicen
       cat_signal_interm = 1
       base_offset = icat
-      set_obsqty_aicen = QTY_SEAICE_CONCENTR
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty_aicen, cat_signal_interm, expected_conc, istatus)
 
       !reads in Tsfcn
@@ -403,7 +405,7 @@ if (cat_signal == -1) then ! obs_qty = QTY_SEAICE_AGREG_THICKNESS or QTY_SEAICE_
                            ! set_obsqty = QTY_SEAICE_VOLUME or QTY_SEAICE_SNOWVOLUME
       ! we also need to know the aggregate sea ice concentration for these special cases
       base_offset = 1 ! to aggregate over all categories
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_aggr_conc, istatus)
+      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty_aicen, cat_signal, expected_aggr_conc, istatus)
       ! expected_obs already determined for either QTY_SEAICE_VOLUME or QTY_SEAICE_SNOWVOLUME
       expected_obs = expected_obs/max(expected_aggr_conc,1.0e-8)  ! hope this is allowed so we never divide by zero
       ! MS address this comment, see also same thing done in cat_signal == -3 ^^
@@ -533,8 +535,6 @@ if ( .not. module_initialized ) call static_init_model
 write(filename,*) 'ncid', ncid
 
 call nc_begin_define_mode(ncid)
-
-call nc_add_global_creation_time(ncid)
 
 call nc_add_global_creation_time(ncid)
 
