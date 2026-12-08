@@ -356,22 +356,23 @@ endif
       return
 end select
 
-! MS TO DO: think base_offset should be set to cat_index below (GO OVER THIS)
-if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty = QTY_SEAICE_SURFACETEMP
+if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty = QTY_SEAICE_SURFACETEMP (Tsfcn)
    ! Tsfc = sum(aicen*Tsfcn)/aice = sum(aicen*Tsfcn)/sum(aicen)
    temp = 0.0_r8
    temp1= 0.0_r8
+
+   ! We need to do the iteration manually here as opposed to just using the lon_lat_interpolate subroutine because 
+   ! we need to also sum(aicen*Tsfcn) over each category
    do icat = 1,Ncat
       !reads in aicen
       cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(QTY_SEAICE_CONCENTR))
-      base_offset = base_offset + (icat-1) * Nx
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal_interm, expected_conc, istatus)
+      base_offset = icat
+      set_obsqty_aicen = QTY_SEAICE_CONCENTR
+      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty_aicen, cat_signal_interm, expected_conc, istatus)
 
       !reads in Tsfcn
       cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(QTY_SEAICE_SURFACETEMP))
-      base_offset = base_offset + (icat-1) * Nx
+      base_offset = icat
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal_interm, expected_tsfc, istatus)
 
       if ((any(expected_conc<0.0) .or. any(expected_conc>1.0)) .and. (debug > 1)) then
@@ -383,16 +384,19 @@ if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty 
       print*,'TSFC tsfcn lat lon:',llat,llon
       endif
 
-      temp = temp + expected_conc * expected_tsfc  !sum(aicen*Tsfcn)
-      temp1= temp1+ expected_conc                  !sum(aicen) = aice 
+      temp = temp + (expected_conc * expected_tsfc)  !temp = sum(aicen*Tsfcn)
+      temp1= temp1+ expected_conc                  !temp1 = sum(aicen) = aice 
    end do
+
    expected_obs = temp/max(temp1,1.0e-8)  !sum(aicen*Tsfcn)/aice = Tsfc ;averaged temperature over sea-ice covered portion
+
    if ((any(expected_obs>50.0) .or. any(expected_obs<-100.0)) .and. (debug > 1)) then
       print*,'obstype TSFC expected obs:',expected_obs
       print*,'TSFC tsfc lat lon:' ,llat,llon
       print*,'temp:',temp
       print*,'temp1:',temp1
    endif
+
 else ! cat_signal = -1, 0, or 1
     call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_obs, istatus)
     
@@ -413,7 +417,7 @@ if (cat_signal == -1) then ! obs_qty = QTY_SEAICE_AGREG_THICKNESS or QTY_SEAICE_
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_aggr_conc, istatus)
       ! expected_obs already determined for either QTY_SEAICE_VOLUME or QTY_SEAICE_SNOWVOLUME
       expected_obs = expected_obs/max(expected_aggr_conc,1.0e-8)  ! hope this is allowed so we never divide by zero
-      ! MS address this comment ^^
+      ! MS address this comment, see also same thing done in cat_signal == -3 ^^
 
       if ((any(expected_aggr_conc<0.0) .or. any(expected_aggr_conc>1.0)) .and. (debug > 1)) then
       print*,'obstype SIT expected conc:',expected_aggr_conc
