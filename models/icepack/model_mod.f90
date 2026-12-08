@@ -310,11 +310,7 @@ endif
         set_obsqty = QTY_SEAICE_SURFACETEMP
         base_offset = 1
       endif
-   case (QTY_SOM_TEMPERATURE) ! These kinds are simple 2D variables
-      cat_signal = 1
-      set_obsqty = obs_qty
-      base_offset = cat_index
-   case (QTY_SEAICE_CONCENTR       , &
+   case (QTY_SEAICE_CONCENTR       , & ! These kinds are simple 2D variables
          QTY_SEAICE_FY             , &
          QTY_SEAICE_VOLUME         , &
          QTY_SEAICE_SNOWVOLUME     , &
@@ -345,8 +341,8 @@ endif
          QTY_SEAICE_ICEENTHALPY008 , &
          QTY_SEAICE_SNOWENTHALPY001, &
          QTY_SEAICE_SNOWENTHALPY002, &
-         QTY_SEAICE_SNOWENTHALPY003  )
-
+         QTY_SEAICE_SNOWENTHALPY003, &
+         QTY_SOM_TEMPERATURE         )
       cat_signal = 1
       set_obsqty = obs_qty
       base_offset = cat_index
