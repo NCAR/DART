@@ -377,11 +377,9 @@ if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty 
 
       if ((any(expected_conc<0.0) .or. any(expected_conc>1.0)) .and. (debug > 1)) then
       print*,'obstype TSFC expected sicn:',expected_conc
-      print*,'TSFC sicn lat lon:',llat,llon
       endif
       if ((any(expected_tsfc>50.0) .or. any(expected_tsfc<-100.0)) .and. (debug > 1)) then
       print*,'obstype TSFC expected tsfcn:',expected_tsfc
-      print*,'TSFC tsfcn lat lon:',llat,llon
       endif
 
       temp = temp + (expected_conc * expected_tsfc)  !temp = sum(aicen*Tsfcn)
@@ -400,13 +398,8 @@ if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty 
 else ! cat_signal = -1, 0, or 1
     call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_obs, istatus)
     
-      if (any(expected_obs<0.0) .and. (debug > 1)) then
-      print*,'obstype SIC expected concs:',expected_obs
-      print*,'SIC sic negative lat lon:',llat,llon
-      endif
-      if (any(expected_obs>1.0) .and. (debug > 1)) then
-      print*,'obstype SIC expected concs:',expected_obs
-      print*,'SIC sic positive lat lon:',llat,llon
+      if ((any(expected_obs<0.0) .or. any(expected_obs>1.0)) .and. (debug > 1)) then
+      print*,'obstype ', set_obsqty, ' expected obs:',expected_obs
       endif
 endif
 
@@ -420,8 +413,7 @@ if (cat_signal == -1) then ! obs_qty = QTY_SEAICE_AGREG_THICKNESS or QTY_SEAICE_
       ! MS address this comment, see also same thing done in cat_signal == -3 ^^
 
       if ((any(expected_aggr_conc<0.0) .or. any(expected_aggr_conc>1.0)) .and. (debug > 1)) then
-      print*,'obstype SIT expected conc:',expected_aggr_conc
-      print*,'SIT sic lat lon:',llat,llon
+      print*,'expected aggregate conc:',expected_aggr_conc
       endif
 
 endif
