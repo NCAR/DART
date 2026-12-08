@@ -357,7 +357,7 @@ endif
 end select
 
 ! MS TO DO: think base_offset should be set to cat_index below (GO OVER THIS)
-if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP
+if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP, set_obsqty = QTY_SEAICE_SURFACETEMP
    ! Tsfc = sum(aicen*Tsfcn)/aice = sum(aicen*Tsfcn)/sum(aicen)
    temp = 0.0_r8
    temp1= 0.0_r8
@@ -393,7 +393,7 @@ if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP
       print*,'temp:',temp
       print*,'temp1:',temp1
    endif
-else
+else ! cat_signal = -1, 0, or 1
     call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_obs, istatus)
     
       if (any(expected_obs<0.0) .and. (debug > 1)) then
@@ -406,13 +406,14 @@ else
       endif
 endif
 
-! MS TO DO: go over this 
-if (cat_signal == -1) then
-      ! we need to know the aggregate sea ice concentration for these special cases
-      base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_CONCENTR))
-      base_offset = base_offset + (cat_index-1)
+if (cat_signal == -1) then ! obs_qty = QTY_SEAICE_AGREG_THICKNESS or QTY_SEAICE_AGREG_SNOWDEPTH, 
+                           ! set_obsqty = QTY_SEAICE_VOLUME or QTY_SEAICE_SNOWVOLUME
+      ! we also need to know the aggregate sea ice concentration for these special cases
+      base_offset = 1 ! to aggregate over all categories
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal, expected_aggr_conc, istatus)
+      ! expected_obs already determined for either QTY_SEAICE_VOLUME or QTY_SEAICE_SNOWVOLUME
       expected_obs = expected_obs/max(expected_aggr_conc,1.0e-8)  ! hope this is allowed so we never divide by zero
+      ! MS address this comment ^^
 
       if ((any(expected_aggr_conc<0.0) .or. any(expected_aggr_conc>1.0)) .and. (debug > 1)) then
       print*,'obstype SIT expected conc:',expected_aggr_conc
@@ -455,7 +456,7 @@ istatus = 0
 var_id = get_varid_from_kind(qty)
 
 if ( cat_signal < 1 )  then
-   Niterations = Ncat ! only iterate if aggregating over all types
+   Niterations = Ncat ! only iterate if aggregating over all categories
 else
    Niterations = 1 ! no need to iterate
 endif
