@@ -111,7 +111,30 @@ Fully Irregular Grids
 ^^^^^^^^^^^^^^^^^^^^^
 
 For fully irregular grids, interpolation is performed in physical space using
-the four corners of the enclosing quadrilateral.
+the four corners of the enclosing quadrilateral. Two methods are available,
+selected per handle with the optional ``interp_method`` argument to
+``init_quad_interp``:
+
+``QUAD_INTERP_BILINEAR`` (default)
+   Bilinear interpolation in longitude–latitude space, described below.
+
+``QUAD_INTERP_IDW``
+   Inverse distance weighting. Each corner is weighted by one over the square
+   of its great-circle distance to the location. If the location is within
+   about 1 mm (1.56e-11 radians) of a corner, that corner's value is used. The
+   result is kept within the range of the four corner values. The distances
+   are the same as the ``threed_sphere`` ``location_mod`` ``get_dist`` gives
+   (with ``approximate_distance = .false.``), but are computed inside
+   ``quad_utils_mod``, so the module does not depend on a location module.
+
+.. code-block:: fortran
+
+   call init_quad_interp(GRID_QUAD_FULLY_IRREGULAR, nx, ny, QUAD_LOCATED_CELL_CENTERS, &
+                         global=.true., spans_lon_zero=.true., pole_wrap=.true., &
+                         interp_handle=h, interp_method=QUAD_INTERP_IDW)
+
+Bilinear Interpolation
+""""""""""""""""""""""
 
 The interpolant is assumed a surface, defined as:
 
@@ -160,6 +183,13 @@ The interpolation handle supports several configuration options:
    Specifies the location of grid points relative to the cell (center, edges,
    or corners).
 
+``interp_method`` (optional, fully irregular grids only)
+   ``QUAD_INTERP_BILINEAR`` (default) or ``QUAD_INTERP_IDW``.
+
+``exclude_pole_quads`` (optional, fully irregular grids only)
+   If ``.true.``, quadrilaterals that contain or touch a geographic pole are
+   left out of the search. See `Pole Handling`_. Default ``.false.``.
+
 These options influence both search and interpolation behavior.
 
 Special Considerations
@@ -177,14 +207,47 @@ Mask Handling
 
 An optional mask can be provided for fully irregular grids. If any of the four
 corners of a quadrilateral cell are masked, interpolation within that cell is
-not performed.
+not performed. Note the polarity: ``mask(i,j) = .true.`` means the point is
+**invalid** (for example land), not that it is valid.
 
 Pole Handling
 ^^^^^^^^^^^^^
 
-The module includes limited support for grids that wrap over the poles. In some
-cases, particularly for staggered grids, interpolation may fail near the pole.
-These cases are identified and flagged during the location step. 
+On a fully irregular global grid (for example a dipole grid with the
+geographic North Pole in the ocean) some quadrilaterals contain a pole, or have
+a side that passes over a pole. The longitude–latitude search and the bilinear
+interpolation do not work in these quadrilaterals.
+
+A quadrilateral is classified as a pole quadrilateral if:
+
+- the longitude winds through a full turn going around its corners (a pole is
+  inside it), or
+- two adjacent corners are 180 degrees apart in longitude (a pole is on that
+  side).
+
+With ``exclude_pole_quads = .true.`` these quadrilaterals are left out of the
+search. If a location is not in any other quadrilateral, it is tested against
+the pole quadrilaterals, using a polar stereographic projection, and
+``quad_lon_lat_locate`` returns:
+
+- ``QUAD_STATUS_POLE_INTERIOR`` (5) if the pole is inside the quadrilateral, or
+- ``QUAD_STATUS_POLE_EDGE`` (4) if the pole is on a side.
+
+The pole information is stored in each interpolation handle, so several
+handles (for example T and U grids) can be used at the same time.
+
+Return Codes
+^^^^^^^^^^^^
+
+For fully irregular grids, ``quad_lon_lat_locate`` returns:
+
+== ==========================================================================
+0  success
+1  the location is not inside any valid quadrilateral
+2  no neighboring grid index (edge of a regional grid)
+4  the location is inside a quadrilateral with a pole on one side
+5  the location is inside a quadrilateral that contains a pole
+== ==========================================================================
 
 Limitations
 -----------
@@ -194,7 +257,6 @@ Limitations
 - Fully irregular grids require storage of 2D longitude and latitude arrays,
   which may increase memory usage for very high-resolution grids.
 - Mask handling is conservative; partial-cell interpolation is not supported.
-- Interpolation in highly distorted or nearly degenerate quadrilaterals may
-  fail due to ill-conditioning of the local system.
-- Multiple interpolation schemes are not currently implemented, although the
-  framework allows for future extension.
+- Bilinear interpolation in highly distorted or nearly degenerate
+  quadrilaterals may fail due to ill-conditioning of the local system.
+- Locations inside pole quadrilaterals are not interpolated.
