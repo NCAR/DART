@@ -485,8 +485,7 @@ integer  :: ni_index, hold_index, cat_index, local_var, var_id
 
 if ( .not. module_initialized ) call static_init_model
 
-call get_model_variable_indices(index_in, ni_index, cat_index, hold_index, var_id=var_id)
-call get_state_kind(var_id, local_var)
+call get_model_variable_indices(index_in, ni_index, cat_index, hold_index, kind_index=local_var)
 
 lon = TLON(ni_index)
 lat = TLAT(ni_index)
@@ -500,21 +499,6 @@ if (present(qty)) then
 endif
 
 end subroutine get_state_meta_data
-
-!------------------------------------------------------------------
-! Given an integer index into the state vector structure, returns the kind,
-! and both the starting offset for this kind, as well as the offset into
-! the block of this kind.
-
-subroutine get_state_kind(var_ind, qty)
- integer, intent(in)  :: var_ind
- integer, intent(out) :: qty
-
-if ( .not. module_initialized ) call static_init_model
-
-qty = state_kinds_list(var_ind)
-
-end subroutine get_state_kind
 
 !------------------------------------------------------------------
 ! Does any shutdown and clean-up needed for model
