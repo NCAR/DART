@@ -223,7 +223,7 @@ end function get_model_size
 ! returned as 0 unless there is some problem in computing the 
 ! interpolation, in which case an alternate value should be returned.
 
-subroutine model_interpolate(state_handle, ens_size, location, obs_qty, expected_obs, istatus, thick_flag)
+subroutine model_interpolate(state_handle, ens_size, location, obs_qty, expected_obs, istatus)
 
 type(ensemble_type), intent(in) :: state_handle
 integer,             intent(in) :: ens_size
@@ -231,7 +231,6 @@ type(location_type), intent(in) :: location
 integer,             intent(in) :: obs_qty
 real(r8),           intent(out) :: expected_obs(ens_size) ! array of interpolated values
 integer,            intent(out) :: istatus(ens_size)
-logical,optional, intent(inout) :: thick_flag
 
 !local vars
 real(r8)       :: loc_array(3), llon, llat
@@ -266,63 +265,57 @@ if (debug > 1) then
    print *, 'requesting interpolation of ', obs_qty, ' at ', llon, llat, cat_index
 endif
 
-select case (obs_qty)
+! kinds assigned a cat_signal < 0 require aggregating a 2D var to make a 1D var
+! base_offset is then set to 1 or to cat_index, depending on whether the obs_qty below is an
+! aggregate quantity or not (cat_signal < 1 for aggregate quantities)
    case (QTY_SEAICE_AGREG_THICKNESS )
       if (any(variable_table(:,1)=='hi')) then
-        cat_signal = 1 ! for extra special procedure to aggregate
-        !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_AGREG_THICKNESS))
-        thick_flag = .true.
-        base_offset = cat_index
+        cat_signal = 1 ! If hi is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
-      else
-        set_obsqty = QTY_SEAICE_VOLUME
-        cat_signal = 1 ! for extra special procedure to aggregate
-        !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_VOLUME))
         base_offset = cat_index
+      else
+        cat_signal = -1 ! Special aggregation procedure
+        set_obsqty = QTY_SEAICE_VOLUME
+        base_offset = 1
       endif
    case (QTY_SEAICE_AGREG_SNOWDEPTH )
       if (any(variable_table(:,1)=='hs')) then
-        cat_signal = 1 ! for extra special procedure to aggregate
-        !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_AGREG_SNOWDEPTH))
-        base_offset = cat_index
-        thick_flag = .true.
+        cat_signal = 1 ! If hs is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
+        base_offset = cat_index
       else
+        cat_signal = -1 ! Special aggregation procedure
         set_obsqty = QTY_SEAICE_SNOWVOLUME
-        cat_signal = 1 ! for extra special procedure to aggregate
-        !base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_SNOWVOLUME))
-        base_offset = cat_index
+        base_offset = 1
       endif
-   case (QTY_SEAICE_AGREG_CONCENTR )   ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
+   case (QTY_SEAICE_AGREG_CONCENTR )
+      cat_signal = 0 ! Basic aggregate variable (simple sums over categories)
       set_obsqty = obs_qty
-      base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_CONCENTR))
-   case (QTY_SEAICE_AGREG_VOLUME   )   ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
+      base_offset = 1
+   case (QTY_SEAICE_AGREG_VOLUME   )
+      cat_signal = 0 ! Basic aggregate variable (simple sums over categories)
       set_obsqty = obs_qty
-      base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_VOLUME))
-   case (QTY_SEAICE_AGREG_SNOWVOLUME ) ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
+      base_offset = 1
+   case (QTY_SEAICE_AGREG_SNOWVOLUME )
+      cat_signal = 0 ! Basic aggregate variable (simple sums over categories)
       set_obsqty = obs_qty
-      base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_SNOWVOLUME))
-   case (QTY_SEAICE_AGREG_SURFACETEMP) ! FEI need aicen to average the temp, have not considered open water temp yet
+      base_offset = 1
+   case (QTY_SEAICE_AGREG_SURFACETEMP)
       if (any(variable_table(:,1)=='Tsfc')) then
-        cat_signal = 1 ! for extra special procedure to aggregate
-        base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_AGREG_SURFACETEMP))
-        thick_flag = .true.
+        cat_signal = 1 ! If Tsfc is a state variable, treat as simple 2D var
         set_obsqty = obs_qty
+        base_offset = cat_index
       else
-        cat_signal = -3
+        cat_signal = -3 ! Special aggregation procedure; need aicen to average the temp, have not considered open water temp yet
         set_obsqty = QTY_SEAICE_SURFACETEMP
-        base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_SURFACETEMP))
+        base_offset = 1
       endif
-   case (QTY_SOM_TEMPERATURE) ! these kinds are 1d variables
-      cat_signal = 1 ! for extra special procedure to aggregate
+   case (QTY_SOM_TEMPERATURE) ! These kinds are simple 2D variables
+      cat_signal = 1
       set_obsqty = obs_qty
-      !base_offset = get_index_start(domain_id,get_varid_from_kind(QTY_SOM_TEMPERATURE))
       base_offset = cat_index
-   case (QTY_SEAICE_CONCENTR       , &  ! these kinds have an additional dim for category
-         QTY_SEAICE_FY       , &
+   case (QTY_SEAICE_CONCENTR       , &
+         QTY_SEAICE_FY             , &
          QTY_SEAICE_VOLUME         , &
          QTY_SEAICE_SNOWVOLUME     , &
          QTY_SEAICE_SURFACETEMP    , &
@@ -353,21 +346,19 @@ select case (obs_qty)
          QTY_SEAICE_SNOWENTHALPY001, &
          QTY_SEAICE_SNOWENTHALPY002, &
          QTY_SEAICE_SNOWENTHALPY003  )
-      ! move pointer to the particular category
-      ! then treat as 2d field in lon_lat_interp
-      
-      base_offset = get_index_start(domain_id, get_varid_from_kind(obs_qty))
-      base_offset = base_offset + (cat_index-1)
-      base_offset = cat_index
+
+      cat_signal = 1
       set_obsqty = obs_qty
-      cat_signal = 1 ! now same as boring 2d field
+      base_offset = cat_index
    case default
       ! Not a legal type for interpolation, return istatus error
       istatus = 15
       return
 end select
 
-if (cat_signal == -3 ) then
+! MS TO DO: think base_offset should be set to cat_index below (GO OVER THIS)
+if (cat_signal == -3 ) then !obs_qty = QTY_SEAICE_AGREG_SURFACETEMP
+   ! Tsfc = sum(aicen*Tsfcn)/aice = sum(aicen*Tsfcn)/sum(aicen)
    temp = 0.0_r8
    temp1= 0.0_r8
    do icat = 1,Ncat
@@ -376,11 +367,13 @@ if (cat_signal == -3 ) then
       base_offset = get_index_start(domain_id,get_varid_from_kind(QTY_SEAICE_CONCENTR))
       base_offset = base_offset + (icat-1) * Nx
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal_interm, expected_conc, istatus)
+
       !reads in Tsfcn
       cat_signal_interm = 1
       base_offset = get_index_start(domain_id,get_varid_from_kind(QTY_SEAICE_SURFACETEMP))
       base_offset = base_offset + (icat-1) * Nx
       call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, set_obsqty, cat_signal_interm, expected_tsfc, istatus)
+
       if ((any(expected_conc<0.0) .or. any(expected_conc>1.0)) .and. (debug > 1)) then
       print*,'obstype TSFC expected sicn:',expected_conc
       print*,'TSFC sicn lat lon:',llat,llon
@@ -389,8 +382,9 @@ if (cat_signal == -3 ) then
       print*,'obstype TSFC expected tsfcn:',expected_tsfc
       print*,'TSFC tsfcn lat lon:',llat,llon
       endif
+
       temp = temp + expected_conc * expected_tsfc  !sum(aicen*Tsfcn)
-      temp1= temp1+ expected_conc                  !sum(aicen) = aice
+      temp1= temp1+ expected_conc                  !sum(aicen) = aice 
    end do
    expected_obs = temp/max(temp1,1.0e-8)  !sum(aicen*Tsfcn)/aice = Tsfc ;averaged temperature over sea-ice covered portion
    if ((any(expected_obs>50.0) .or. any(expected_obs<-100.0)) .and. (debug > 1)) then
@@ -412,6 +406,7 @@ else
       endif
 endif
 
+! MS TO DO: go over this 
 if (cat_signal == -1) then
       ! we need to know the aggregate sea ice concentration for these special cases
       base_offset = get_index_start(domain_id, get_varid_from_kind(QTY_SEAICE_CONCENTR))
@@ -470,14 +465,13 @@ expected_obs = 0.0_r8
 
 do iterations = 1, Niterations
 
-   next_offset = offset + (iterations-1) * Nx
-
-   ! Get the dart index for the start of the next category layer
+   ! Get the dart index for the given var at the specified iloc (grid_oi) and jloc (category (offset))
    state_index = get_dart_vector_index(grid_oi,int(offset,i4),1, domain_id, var_id)
-   ! MS TO DO: RENAME OFFSET; in this scenario, offset is really just the cat_index
    
    work_expected_obs = get_state(state_index,state_handle)
    expected_obs = expected_obs+work_expected_obs
+
+   offset = iterations + 1 ! increment offset to next category layer for aggregation
 
 enddo
 end subroutine lon_lat_interpolate
