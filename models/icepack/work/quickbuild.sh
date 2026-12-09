@@ -24,7 +24,6 @@ serial_programs=(
 create_fixed_network_seq
 create_obs_sequence
 fill_inflation_restart
-integrate_model
 obs_common_subset
 obs_diag
 obs_sequence_tool
