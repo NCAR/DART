@@ -102,9 +102,9 @@ real(r8), allocatable :: geolon(:,:), geolat(:,:),     & ! T
                          geolon_u(:,:), geolat_u(:,:), & ! U
                          geolon_v(:,:), geolat_v(:,:)    ! V
 logical, allocatable  :: mask(:,:), mask_u(:,:), mask_v(:,:) ! geolat/lon/u/v has missing values
-type(quad_interp_handle) :: interp_t_grid,  &
-                            interp_u_grid,  &
-                            interp_v_grid
+type(quad_interp_handle), target :: interp_t_grid,  &
+                                    interp_u_grid,  &
+                                    interp_v_grid
 
 ! Ocean vertical
 real(r8), allocatable :: zstar(:) ! pseudo depth for each layer
@@ -243,7 +243,7 @@ real(r8) :: lon_lat_vert(3)
 real(r8) :: quad_vals(4, ens_size)
 real(r8) :: expected(ens_size, 2)
 real(r8) :: expected_pot_temp(ens_size), expected_salinity(ens_size), pressure_bars(ens_size)
-type(quad_interp_handle) :: interp
+type(quad_interp_handle), pointer :: interp
 integer :: varid, i, e, thick_id, corner
 integer(i8) :: th_indx
 real(r8) :: depth_at_x(ens_size), thick_at_x(ens_size) ! depth, layer thickness at obs lat lon
@@ -279,7 +279,7 @@ if (.not. use_pseudo_depth) then
 endif
 
 ! find which grid the qty is on
-interp = get_interp_handle(qty)
+interp => get_interp_handle(qty)
 
 ! unpack the location type into lon, lat, vert, vert_type
 lon_lat_vert = get_location(location)
@@ -1017,18 +1017,18 @@ call set_quad_coords(interp_v_grid, geolon_v, geolat_v, mask_v)
 end subroutine setup_interpolation
 
 !------------------------------------------------------------
-! return the appropriate quad_interp handle
+! return a pointer to the appropriate quad_interp handle
 function get_interp_handle(qty)
 
-type(quad_interp_handle) :: get_interp_handle
+type(quad_interp_handle), pointer :: get_interp_handle
 integer, intent(in) :: qty
 
 if (on_v_grid(qty)) then
-  get_interp_handle = interp_v_grid
+  get_interp_handle => interp_v_grid
 elseif (on_u_grid(qty)) then
-  get_interp_handle = interp_u_grid
+  get_interp_handle => interp_u_grid
 else
-  get_interp_handle = interp_t_grid
+  get_interp_handle => interp_t_grid
 endif
 
 end function
