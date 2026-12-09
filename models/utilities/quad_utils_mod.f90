@@ -43,6 +43,28 @@
 !>        regular grid box, returning when one of the target grid quads encloses 
 !>        the given location.
 !>
+!> Interpolation inside a fully irregular quad is bilinear (the default) or
+!> inverse distance weighted (IDW), selected per handle with the optional
+!> interp_method argument to init_quad_interp().
+!>
+!> Pole quads (fully irregular grids only): a quad whose sides wind around a
+!> geographic pole (the pole is inside the quad), that has a side passing
+!> over a pole (adjacent corners 180 degrees apart in longitude), or that has
+!> a corner at a pole (where the corner longitude is meaningless), cannot be
+!> handled by the lon/lat-space search or the bilinear interpolation.  If the
+!> handle is created with exclude_pole_quads=.true., these quads are left out of
+!> the search, and a location inside one fails with QUAD_STATUS_POLE_EDGE or
+!> QUAD_STATUS_POLE_INTERIOR instead of returning an unreliable answer.
+!> The pole information is kept in each handle, so several handles (e.g. T and
+!> U grids) can be used at the same time.
+!>
+!> quad_lon_lat_locate() return codes for fully irregular grids:
+!>    0  success
+!>    1  location is not inside any valid quad
+!>    2  no neighbor quad index (grid edge of a regional grid)
+!>    4  location is inside a quad with a pole on one of its sides or at a
+!>       corner (QUAD_STATUS_POLE_EDGE)
+!>    5  location is inside a quad which contains a pole (QUAD_STATUS_POLE_INTERIOR)
 
 module quad_utils_mod
 
@@ -76,6 +98,10 @@ public :: quad_interp_handle,              & ! derived type which holds the grid
           QUAD_LOCATED_LON_EDGES,          &
           QUAD_LOCATED_LAT_EDGES,          &
           QUAD_LOCATED_CELL_CORNERS,       &
+          QUAD_INTERP_BILINEAR,            &
+          QUAD_INTERP_IDW,                 &
+          QUAD_STATUS_POLE_EDGE,           &
+          QUAD_STATUS_POLE_INTERIOR,       &
           get_quad_grid_size,              &
           get_quad_global
 
@@ -94,7 +120,6 @@ logical, save :: module_initialized = .false.
 logical :: missing_ok_in_state
 
 integer  :: debug = 0               ! turn up for more and more debug messages
-integer  :: interpolation_type = 1  ! add cases for different strategies
 logical  :: do_rotate = .false.     ! rotate edge from pts 1,2 to horizontal before interp
 
 namelist /quad_interpolate_nml/ do_rotate, debug
@@ -125,9 +150,36 @@ integer, parameter :: QUAD_LOCATED_LON_EDGES     =   2
 integer, parameter :: QUAD_LOCATED_LAT_EDGES     =   3
 integer, parameter :: QUAD_LOCATED_CELL_CORNERS  =   4
 
+! how values are interpolated inside a fully irregular quad
+integer, parameter :: QUAD_INTERP_BILINEAR = 1
+integer, parameter :: QUAD_INTERP_IDW      = 2
+
+! where a geographic pole is relative to a quad (see classify_pole_quad)
+integer, parameter :: POLE_OUTSIDE_QUAD = 0  ! not a pole quad
+integer, parameter :: POLE_ON_QUAD_EDGE = 1  ! a pole is on a side or at a corner
+integer, parameter :: POLE_INSIDE_QUAD  = 2  ! a pole is inside the quad
+
+! quad_lon_lat_locate return codes for locations in pole quads
+integer, parameter :: QUAD_STATUS_POLE_EDGE     = 4
+integer, parameter :: QUAD_STATUS_POLE_INTERIOR = 5
+
+! a side whose ends differ by at least this much less than 180 degrees
+! in longitude is treated as passing over a pole
+real(r8), parameter :: POLE_EDGE_TOLERANCE = 1.0e-4_r8
+
+! IDW: a location closer than this many radians (about 1 mm) to a corner
+! gets the value at that corner
+real(r8), parameter :: IDW_EPSILON_RADIANS = 1.56e-11_r8
+
 ! options that control how the interpolation handles specific cases
 type quad_grid_options
    private
+
+   ! interpolation method for fully irregular grids
+   integer :: interp_method = QUAD_INTERP_BILINEAR
+
+   ! leave quads containing or touching a pole out of the search (fully irregular only)
+   logical :: exclude_pole_quads = .false.
 
    ! if any corner of the cell is masked to false, fail to find the location.
    logical :: uses_mask = .false.
@@ -224,6 +276,14 @@ type quad_irreg_grid_coords
    integer, allocatable :: grid_lat_list(:)
    ! these replace u_dipole_xxx and t_dipole_xxx
 
+   ! quads left out of the search because they contain or touch a pole
+   ! (only filled if exclude_pole_quads is true): lower left indices, and
+   ! where the pole is (POLE_ON_QUAD_EDGE or POLE_INSIDE_QUAD).
+   integer :: num_pole_quads = 0
+   integer, allocatable :: pole_quad_lon(:)
+   integer, allocatable :: pole_quad_lat(:)
+   integer, allocatable :: pole_position(:)
+
 end type quad_irreg_grid_coords
 
 
@@ -268,54 +328,12 @@ end interface
 !------------------------------------------------
 
 ! NOTE (dipole/tripole grids): since both of the dipole and tripole
-! grids are logically rectangular we can use the same interpolation
-! scheme originally implemented for the dipole grid. Here we can
-! interchange dipole and tripole when reading the code.
-
-! The regular grid used for dipole interpolation divides the sphere into
-! a set of regularly spaced lon-lat boxes. The number of boxes in
-! longitude and latitude are set by num_reg_x and num_reg_y. Making the
-! number of regular boxes smaller decreases the computation required for
-! doing each interpolation but increases the static storage requirements
-! and the initialization computation (which seems to be pretty small).
-! FIX ME: to account for various grid sizes we should dynamically
-! allocate these numbers.  To keep max_reg_list_num < 100 we can use:
-!    tx0.1v2 num_reg_x = num_reg_y = 900
-!    tx0.5v1 num_reg_x = num_reg_y = 180
-!    gx1v6   num_reg_x = num_reg_y = 90
-! Larger num_reg_(x,y) values require more temporary storage in
-! ureg_list_lon, ureg_list_lat, treg_list_lon, treg_list_lat. For now
-! we can use num_reg_(x,y) = 180 and max_reg_list_num = 800 to account
-! for all of the currently implemented grid types.
-!integer, parameter :: num_reg_x = 180, num_reg_y = 180
-
-! The max_reg_list_num controls the size of temporary storage used for
-! initializing the regular grid. Four arrays
-! of size num_reg_x*num_reg_y*max_reg_list_num are needed. The initialization
-! fails and returns an error if max_reg_list_num is too small. With 180 regular
-! lat lon boxes a value of 30 is sufficient for the gx3 POP grid, 80 for the
-! gx1 grid, 180 for the tx0.5 grid and 800 for the tx0.1 grid.
-! FIX ME: we should declare this at runtime depending on the grid size.
-!integer, parameter :: max_reg_list_num = 800
-
-! The dipole interpolation keeps a list of how many and which dipole quads
-! overlap each regular lon-lat box. The number for the u and t grids are
-! stored in u_dipole_num and t_dipole_num. The allocatable arrays
-! u_dipole_lon(lat)_list and t_dipole_lon(lat)_list list the longitude
-! and latitude indices for the overlapping dipole quads. The entry in
-! u_dipole_start and t_dipole_start for a given regular lon-lat box indicates
-! where the list of dipole quads begins in the u_dipole_lon(lat)_list and
-! t_dipole_lon(lat)_list arrays.
-
-! Need to check for pole quads: for now we are not interpolating in them
-integer :: pole_x, t_pole_y, u_pole_y
-
-! Have a global variable saying whether this is dipole or regular lon-lat grid
-! This should be initialized static_init_model. Code to do this is below.
-
-! FIXME: remove this - it becomes part of the interp handle
-!logical :: dipole_grid
-
+! grids are logically rectangular they are handled as fully irregular grids.
+!
+! For fully irregular grids the coarse regular lon-lat grid has
+! num_reg_x by num_reg_y boxes, sized from the grid in init_quad_interp().
+! For each coarse box, grid_num and grid_start give the count of overlapping
+! quads and where their (i,j) indices start in grid_lon_list/grid_lat_list.
 
 contains
 
@@ -351,12 +369,21 @@ end subroutine initialize_module
 !> after this other routines are called based on the grid type to specify
 !> the actual lat/lon arrays.
 
+!>
+!> Optional arguments, used only for GRID_QUAD_FULLY_IRREGULAR grids:
+!>   interp_method       QUAD_INTERP_BILINEAR (default) or QUAD_INTERP_IDW
+!>   exclude_pole_quads  .true. leaves quads which contain or touch a pole
+!>                       out of the search; locations inside them fail with
+!>                       QUAD_STATUS_POLE_EDGE or QUAD_STATUS_POLE_INTERIOR.
+!>                       default .false.
+
 !>@todo FIXME cell_relative matters for poles and longitude wrap - should
 !> it be optional since regional areas not near 0 lon don't care?  maybe it
 !> is better to be explicit and just say CELL_CENTERS is a good default.
 
 subroutine init_quad_interp(grid_type, num_lons, num_lats, cell_relative, &
-                            global, spans_lon_zero, pole_wrap, interp_handle)
+                            global, spans_lon_zero, pole_wrap, interp_handle, &
+                            interp_method, exclude_pole_quads)
 
 integer,                  intent(in)  :: grid_type
 integer,                  intent(in)  :: num_lons
@@ -364,8 +391,24 @@ integer,                  intent(in)  :: num_lats
 integer,                  intent(in)  :: cell_relative
 logical,                  intent(in)  :: global, spans_lon_zero, pole_wrap
 type(quad_interp_handle), intent(out) :: interp_handle
+integer,  optional,       intent(in)  :: interp_method
+logical,  optional,       intent(in)  :: exclude_pole_quads
 
 if (.not. module_initialized) call initialize_module()
+
+if (present(interp_method)) then
+   select case (interp_method)
+      case (QUAD_INTERP_BILINEAR, QUAD_INTERP_IDW)
+         interp_handle%opt%interp_method = interp_method
+      case default
+         write(string1, *) 'unrecognized interp_method: ', interp_method
+         write(string2, *) 'should be one of: QUAD_INTERP_BILINEAR, QUAD_INTERP_IDW'
+         call error_handler(E_ERR, 'init_quad_interp', string1, &
+                            source, revision, revdate, text2=string2)
+   end select
+endif
+
+if (present(exclude_pole_quads)) interp_handle%opt%exclude_pole_quads = exclude_pole_quads
 
 interp_handle%nlat = num_lats
 interp_handle%nlon = num_lons
@@ -390,8 +433,8 @@ select case (grid_type)
    case(GRID_QUAD_IRREG_SPACED_REGULAR)
       allocate(interp_handle%ir%lats_1D(num_lats), &
                interp_handle%ir%lons_1D(num_lons))
-      interp_handle%ir%lats_1D(num_lats) = MISSING_R8
-      interp_handle%ir%lons_1D(num_lons) = MISSING_R8
+      interp_handle%ir%lats_1D(:) = MISSING_R8
+      interp_handle%ir%lons_1D(:) = MISSING_R8
       if (debug > 10) then
          write(string1, *) 'nlats, nlons: ', num_lats, num_lons
          call log_it(string1)
@@ -404,8 +447,8 @@ select case (grid_type)
    case(GRID_QUAD_FULLY_IRREGULAR)
       allocate(interp_handle%ii%lats_2D(num_lons, num_lats), &
                interp_handle%ii%lons_2D(num_lons, num_lats))
-      interp_handle%ii%lats_2D(num_lons, num_lats) = MISSING_R8
-      interp_handle%ii%lons_2D(num_lons, num_lats) = MISSING_R8
+      interp_handle%ii%lats_2D(:,:) = MISSING_R8
+      interp_handle%ii%lons_2D(:,:) = MISSING_R8
 
       ! Dynamic coarse grid sizing: target ~TARGET_CANDIDATES quads per coarse box.
       ! num_reg ≈ sqrt(nx*ny / TARGET_CANDIDATES), clamped to [10, min(nx,ny)].
@@ -537,6 +580,13 @@ if (allocated(interp_handle%ii%grid_start)) deallocate(interp_handle%ii%grid_sta
 if (allocated(interp_handle%ii%grid_num)) deallocate(interp_handle%ii%grid_num)
 if (allocated(interp_handle%ii%grid_lon_list)) deallocate(interp_handle%ii%grid_lon_list)
 if (allocated(interp_handle%ii%grid_lat_list)) deallocate(interp_handle%ii%grid_lat_list)
+if (allocated(interp_handle%ii%pole_quad_lon))  deallocate(interp_handle%ii%pole_quad_lon)
+if (allocated(interp_handle%ii%pole_quad_lat))  deallocate(interp_handle%ii%pole_quad_lat)
+if (allocated(interp_handle%ii%pole_position)) deallocate(interp_handle%ii%pole_position)
+interp_handle%ii%num_pole_quads = 0
+
+if (allocated(interp_handle%opt%grid_mask)) deallocate(interp_handle%opt%grid_mask)
+interp_handle%opt%uses_mask = .false.
 
 interp_handle%opt%cell_relative = QUAD_LOCATED_UNKNOWN
 
@@ -655,6 +705,12 @@ endif
 end subroutine set_irregspaced_quad_coords
 
 !------------------------------------------------------------
+!> Set the 2D longitude and latitude arrays for a fully irregular grid
+!> and build the search structures.
+!>
+!> mask is optional.  NOTE the polarity: mask(i,j) = .true. means the point
+!> is INVALID (e.g. land, or missing coordinates).  Any quad with an
+!> invalid corner is left out of the search.
 
 subroutine set_irreg_quad_coords(interp_handle, lons, lats, mask)
 
@@ -717,15 +773,14 @@ character(len=*), parameter :: routine = 'init_irreg_interp'
 
 integer, allocatable :: fill_pos(:,:)
 
-real(r8) :: u_c_lons(4), u_c_lats(4), pole_row_lon
-integer  :: i, j, pindex, nx, ny, nrx, nry, istatus
+real(r8) :: u_c_lons(4), u_c_lats(4)
+integer  :: i, j, nx, ny, nrx, nry, npole, pole_pos
 integer  :: reg_lon_ind(2), reg_lat_ind(2), u_total
-logical  :: cyclic, pole
+logical  :: cyclic
 integer  :: xlim
 
-! poles?  span?
+! span?
 cyclic = h%opt%spans_lon_zero
-pole   = h%opt%pole_wrap
 nx  = h%nlon
 ny  = h%nlat
 nrx = h%ii%num_reg_x
@@ -754,38 +809,46 @@ if (.not. h%opt%global_grid) then
    h%ii%lat_width = h%ii%max_lat - h%ii%min_lat
 endif
 
-if (cyclic) then
-   ! Begin by finding the quad that contains the pole for the dipole t_grid.
-   ! To do this locate the u quad with the pole on its right boundary. This is on
-   ! the row that is opposite the shifted pole and exactly follows a lon circle.
-   pole_x = nx / 2;
-   ! Search for the row at which the longitude flips over the pole
-   pole_row_lon = h%ii%lons_2d(pole_x, 1);
-   do i = 1, ny
-      pindex = i
-      if(h%ii%lons_2d(pole_x, i) /= pole_row_lon) exit
-   enddo
-
-   ! Pole boxes for u have indices pole_x or pole_x-1 and index - 1;
-   ! (it's right before the flip).
-   u_pole_y = pindex - 1;
-
-   ! Locate the T dipole quad that contains the pole.
-   ! We know it is in either the same lat quad as the u pole edge or one higher.
-   ! Figure out if the pole is more or less than halfway along
-   ! the u quad edge to find the right one.
-   if(h%ii%lats_2d(pole_x, u_pole_y) > h%ii%lats_2d(pole_x, u_pole_y + 1)) then
-      t_pole_y = u_pole_y;
-   else
-      t_pole_y = u_pole_y + 1;
-   endif
-endif
-
-! Loop through each of the dipole grid quads
+! Loop through each of the grid quads
 if (cyclic) then
    xlim = nx
 else
    xlim = nx - 1
+endif
+
+! ---------------------------------------------------------------
+! Pole quads: if requested, record the quads that contain or touch
+! a pole.  They are left out of the search lists built below.
+! ---------------------------------------------------------------
+h%ii%num_pole_quads = 0
+if (h%opt%exclude_pole_quads) then
+   npole = 0
+   do i = 1, xlim
+      do j = 1, ny - 1
+         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+         if (pole_pos /= POLE_OUTSIDE_QUAD) npole = npole + 1
+      enddo
+   enddo
+
+   allocate(h%ii%pole_quad_lon(npole), h%ii%pole_quad_lat(npole), h%ii%pole_position(npole))
+
+   do i = 1, xlim
+      do j = 1, ny - 1
+         if (.not. valid_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+         if (pole_pos == POLE_OUTSIDE_QUAD) cycle
+         h%ii%num_pole_quads = h%ii%num_pole_quads + 1
+         h%ii%pole_quad_lon( h%ii%num_pole_quads) = i
+         h%ii%pole_quad_lat( h%ii%num_pole_quads) = j
+         h%ii%pole_position(h%ii%num_pole_quads) = pole_pos
+         if (debug > 0) then
+            write(string1,*)'pole quad (i, j, pole_pos): ', i, j, pole_pos
+            call error_handler(E_MSG, routine, string1)
+         endif
+      enddo
+   enddo
+
+   write(string1,*)'number of pole quads excluded from the search = ', h%ii%num_pole_quads
+   call error_handler(E_MSG, routine, string1)
 endif
 
 ! ---------------------------------------------------------------
@@ -797,14 +860,10 @@ h%ii%grid_num = 0
 do i = 1, xlim
    ! There's no wraparound in y, one box less than grid boundaries
    do j = 1, ny - 1
-      if( all_corners_valid(h%opt, i, j, nx) ) then
-         call get_quad_corners(h%ii%lons_2d, i, j, cyclic, pole, nx, ny, u_c_lons, istatus)
-         if (istatus /= 0) print *, 'get_quad_corners for lons returns failure'
-         call get_quad_corners(h%ii%lats_2d, i, j, cyclic, pole, nx, ny, u_c_lats, istatus)
-         if (istatus /= 0) print *, 'get_quad_corners for lats returns failure'
-         call reg_box_overlap(h, u_c_lons, u_c_lats, .false., reg_lon_ind, reg_lat_ind)
-         call count_reg_overlaps(h%ii%grid_num, reg_lon_ind, reg_lat_ind, nrx, nry)
-      endif
+      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+      call reg_box_overlap(h, u_c_lons, u_c_lats, pole_pos == POLE_INSIDE_QUAD, &
+                           reg_lon_ind, reg_lat_ind)
+      call count_reg_overlaps(h%ii%grid_num, reg_lon_ind, reg_lat_ind, nrx, nry)
    enddo
 enddo
 
@@ -849,15 +908,11 @@ fill_pos = h%ii%grid_start
 
 do i = 1, xlim
    do j = 1, ny - 1
-      if( all_corners_valid(h%opt, i, j, nx) ) then
-         call get_quad_corners(h%ii%lons_2d, i, j, cyclic, pole, nx, ny, u_c_lons, istatus)
-         if (istatus /= 0) print *, 'get_quad_corners for lons returns failure'
-         call get_quad_corners(h%ii%lats_2d, i, j, cyclic, pole, nx, ny, u_c_lats, istatus)
-         if (istatus /= 0) print *, 'get_quad_corners for lats returns failure'
-         call reg_box_overlap(h, u_c_lons, u_c_lats, .false., reg_lon_ind, reg_lat_ind)
-         call fill_reg_lists(fill_pos, h%ii%grid_lon_list, h%ii%grid_lat_list, &
-                             reg_lon_ind, reg_lat_ind, nrx, nry, i, j)
-      endif
+      if (.not. searchable_quad(h, i, j, u_c_lons, u_c_lats, pole_pos)) cycle
+      call reg_box_overlap(h, u_c_lons, u_c_lats, pole_pos == POLE_INSIDE_QUAD, &
+                           reg_lon_ind, reg_lat_ind)
+      call fill_reg_lists(fill_pos, h%ii%grid_lon_list, h%ii%grid_lat_list, &
+                          reg_lon_ind, reg_lat_ind, nrx, nry, i, j)
    enddo
 enddo
 
@@ -879,156 +934,193 @@ deallocate(fill_pos)
 end subroutine init_irreg_interp
 
 !------------------------------------------------------------
+!> Returns .true. if quad (i,j) has all corners valid (not masked) and
+!> its corner locations can be found.  Also returns the corner lons/lats
+!> and where a pole is relative to the quad (POLE_OUTSIDE_QUAD,
+!> POLE_ON_QUAD_EDGE or POLE_INSIDE_QUAD).
 
-!> @todo FIXME: this is the original code, for reference.
-!> the init_irreg_interp() routine above should replace it.
+function valid_quad(h, i, j, x_corners, y_corners, pole_pos)
 
-!%! subroutine init_dipole_interp()
-!%!
-!%! ! Build the data structure for interpolation for a dipole grid.
-!%!
-!%! ! Need a temporary data structure to build this.
-!%! ! These arrays keep a list of the x and y indices of dipole quads
-!%! ! that potentially overlap the regular boxes. Need one for the u
-!%! ! and one for the t grid.
-!%! integer, allocatable :: ureg_list_lon(:,:,:)
-!%! integer, allocatable :: ureg_list_lat(:,:,:)
-!%! integer, allocatable :: treg_list_lon(:,:,:)
-!%! integer, allocatable :: treg_list_lat(:,:,:)
-!%!
-!%! real(r8) :: u_c_lons(4), u_c_lats(4), t_c_lons(4), t_c_lats(4), pole_row_lon
-!%! integer  :: i, j, k, pindex
-!%! integer  :: reg_lon_ind(2), reg_lat_ind(2), u_total, t_total, u_index, t_index
-!%! logical  :: is_pole
-!%! integer  :: surf_index
-!%!
-!%! allocate(ureg_list_lon(num_reg_x, num_reg_y, max_reg_list_num))
-!%! allocate(ureg_list_lat(num_reg_x, num_reg_y, max_reg_list_num))
-!%! allocate(treg_list_lon(num_reg_x, num_reg_y, max_reg_list_num))
-!%! allocate(treg_list_lat(num_reg_x, num_reg_y, max_reg_list_num))
-!%!
-!%! ! this is the level threshold for deciding whether we are over land
-!%! ! or water.  to be valid all 4 corners of the quad must have a level
-!%! ! number greater than this index.  (so 0 excludes all land points.)
-!%! ! if you wanted to assimilate only in regions where the water depth is
-!%! ! deeper than some threshold, set this index to N and only quads where
-!%! ! all the level numbers are N+1 or deeper will be used.
-!%! surf_index = 1
-!%!
-!%! ! Begin by finding the quad that contains the pole for the dipole t_grid.
-!%! ! To do this locate the u quad with the pole on its right boundary. This is on
-!%! ! the row that is opposite the shifted pole and exactly follows a lon circle.
-!%! pole_x = nx / 2;
-!%! ! Search for the row at which the longitude flips over the pole
-!%! pole_row_lon = ulon(pole_x, 1);
-!%! do i = 1, ny
-!%!    pindex = i
-!%!    if(ulon(pole_x, i) /= pole_row_lon) exit
-!%! enddo
-!%!
-!%! ! Pole boxes for u have indices pole_x or pole_x-1 and index - 1;
-!%! ! (it's right before the flip).
-!%! u_pole_y = pindex - 1;
-!%!
-!%! ! Locate the T dipole quad that contains the pole.
-!%! ! We know it is in either the same lat quad as the u pole edge or one higher.
-!%! ! Figure out if the pole is more or less than halfway along
-!%! ! the u quad edge to find the right one.
-!%! if(ulat(pole_x, u_pole_y) > ulat(pole_x, u_pole_y + 1)) then
-!%!    t_pole_y = u_pole_y;
-!%! else
-!%!    t_pole_y = u_pole_y + 1;
-!%! endif
-!%!
-!%! ! Loop through each of the dipole grid quads
-!%! do i = 1, nx
-!%!    ! There's no wraparound in y, one box less than grid boundaries
-!%!    do j = 1, ny - 1
-!%!
-!%!       if( all_corners_valid(i,j) ) then
-!%!          ! Set up array of lons and lats for the corners of these u quads
-!%!          call get_quad_corners(ulon, i, j, cyclic, u_c_lons)
-!%!          call get_quad_corners(ulat, i, j, cyclic, u_c_lats)
-!%!
-!%!          ! Get list of regular boxes that cover this u dipole quad
-!%!          ! false indicates that for the u grid there's nothing special about pole
-!%!          call reg_box_overlap(u_c_lons, u_c_lats, .false., reg_lon_ind, reg_lat_ind)
-!%!          ! Update the temporary data structures for the u quad
-!%!          call update_reg_list(u_dipole_num, ureg_list_lon, &
-!%!             ureg_list_lat, reg_lon_ind, reg_lat_ind, i, j)
-!%!       endif
-!%!
-!%!       ! Repeat for t dipole quads.
-!%!       ! Only update regular boxes that contain all valid corners
-!%!       if( all_corners_valid(i,j) ) then
-!%!          ! Set up array of lons and lats for the corners of these t quads
-!%!          call get_quad_corners(tlon, i, j, cyclic, t_c_lons)
-!%!          call get_quad_corners(tlat, i, j, cyclic, t_c_lats)
-!%!
-!%!          ! Is this the pole quad for the T grid?
-!%!          is_pole = (i == pole_x .and. j == t_pole_y)
-!%!
-!%!          call reg_box_overlap(t_c_lons, t_c_lats, is_pole, reg_lon_ind, reg_lat_ind)
-!%!          call update_reg_list(t_dipole_num, treg_list_lon, &
-!%!             treg_list_lat, reg_lon_ind, reg_lat_ind, i, j)
-!%!       endif
-!%!    enddo
-!%! enddo
-!%!
-!%! if (do_output()) write(*,*)'to determine (minimum) max_reg_list_num values for new grids ...'
-!%! if (do_output()) write(*,*)'u_dipole_num is ',maxval(u_dipole_num)
-!%! if (do_output()) write(*,*)'t_dipole_num is ',maxval(t_dipole_num)
-!%!
-!%! ! Invert the temporary data structure. The total number of entries will be
-!%! ! the sum of the number of dipole cells for each regular cell.
-!%! u_total = sum(u_dipole_num)
-!%! t_total = sum(t_dipole_num)
-!%!
-!%! ! Allocate storage for the final structures in module storage
-!%! allocate(u_dipole_lon_list(u_total), u_dipole_lat_list(u_total))
-!%! allocate(t_dipole_lon_list(t_total), t_dipole_lat_list(t_total))
-!%!
-!%! ! Fill up the long list by traversing the temporary structure. Need indices
-!%! ! to keep track of where to put the next entry.
-!%! u_index = 1
-!%! t_index = 1
-!%!
-!%! ! Loop through each regular grid box
-!%! do i = 1, num_reg_x
-!%!    do j = 1, num_reg_y
-!%!
-!%!       ! The list for this regular box starts at the current indices.
-!%!       u_dipole_start(i, j) = u_index
-!%!       t_dipole_start(i, j) = t_index
-!%!
-!%!       ! Copy all the close dipole quads for regular u box(i, j)
-!%!       do k = 1, u_dipole_num(i, j)
-!%!          u_dipole_lon_list(u_index) = ureg_list_lon(i, j, k)
-!%!          u_dipole_lat_list(u_index) = ureg_list_lat(i, j, k)
-!%!          u_index = u_index + 1
-!%!       enddo
-!%!
-!%!       ! Copy all the close dipoles for regular t box (i, j)
-!%!       do k = 1, t_dipole_num(i, j)
-!%!          t_dipole_lon_list(t_index) = treg_list_lon(i, j, k)
-!%!          t_dipole_lat_list(t_index) = treg_list_lat(i, j, k)
-!%!          t_index = t_index + 1
-!%!       enddo
-!%!
-!%!    enddo
-!%! enddo
-!%!
-!%! ! Confirm that the indices come out okay as debug
-!%! if(u_index /= u_total + 1) then
-!%!    string1 = 'Storage indices did not balance for U grid: : contact DART developers'
-!%!    call error_handler(E_ERR, 'init_dipole_interp', string1, source, revision, revdate)
-!%! endif
-!%! if(t_index /= t_total + 1) then
-!%!    string1 = 'Storage indices did not balance for T grid: : contact DART developers'
-!%!    call error_handler(E_ERR, 'init_dipole_interp', string1, source, revision, revdate)
-!%! endif
-!%!
-!%! end subroutine init_dipole_interp
+type(quad_interp_handle), intent(in)  :: h
+integer,                  intent(in)  :: i, j
+real(r8),                 intent(out) :: x_corners(4), y_corners(4)
+integer,                  intent(out) :: pole_pos
+logical                               :: valid_quad
+
+integer :: istatus
+
+valid_quad = .false.
+pole_pos = POLE_OUTSIDE_QUAD
+
+if (.not. all_corners_valid(h%opt, i, j, h%nlon)) return
+
+call get_quad_corners(h%ii%lons_2d, i, j, h%opt%spans_lon_zero, h%opt%pole_wrap, &
+                      h%nlon, h%nlat, x_corners, istatus)
+if (istatus /= 0) return
+call get_quad_corners(h%ii%lats_2d, i, j, h%opt%spans_lon_zero, h%opt%pole_wrap, &
+                      h%nlon, h%nlat, y_corners, istatus)
+if (istatus /= 0) return
+
+pole_pos = classify_pole_quad(x_corners, y_corners)
+valid_quad = .true.
+
+end function valid_quad
+
+!------------------------------------------------------------
+!> Returns .true. if quad (i,j) goes in the search lists: it must be valid,
+!> and not a pole quad if the handle excludes pole quads.
+!> Used by both passes of init_irreg_interp so they always agree.
+
+function searchable_quad(h, i, j, x_corners, y_corners, pole_pos)
+
+type(quad_interp_handle), intent(in)  :: h
+integer,                  intent(in)  :: i, j
+real(r8),                 intent(out) :: x_corners(4), y_corners(4)
+integer,                  intent(out) :: pole_pos
+logical                               :: searchable_quad
+
+searchable_quad = valid_quad(h, i, j, x_corners, y_corners, pole_pos)
+if (.not. searchable_quad) return
+
+if (h%opt%exclude_pole_quads .and. pole_pos /= POLE_OUTSIDE_QUAD) searchable_quad = .false.
+
+end function searchable_quad
+
+!------------------------------------------------------------
+!> Returns where a geographic pole is relative to a quad.
+!>
+!> POLE_ON_QUAD_EDGE: a pole is on the boundary of the quad: either a corner
+!>                    is at the pole (latitude within POLE_EDGE_TOLERANCE of
+!>                    +/-90), or two adjacent corners are (within
+!>                    POLE_EDGE_TOLERANCE) 180 degrees apart in longitude,
+!>                    so that side passes over a pole.
+!> POLE_INSIDE_QUAD:  going around the corners the longitude changes by a
+!>                    full turn (winding number not zero), so a pole is
+!>                    inside the quad.
+!> POLE_OUTSIDE_QUAD: otherwise.
+!>
+!> The corner-at-pole check comes first: the longitude of a node at the pole
+!> is arbitrary, so the longitude tests below are meaningless for that quad.
+
+function classify_pole_quad(x_corners, y_corners)
+
+real(r8), intent(in) :: x_corners(4)   ! corner longitudes
+real(r8), intent(in) :: y_corners(4)   ! corner latitudes
+integer              :: classify_pole_quad
+
+integer  :: i, ip1
+real(r8) :: dlon, winding
+
+classify_pole_quad = POLE_OUTSIDE_QUAD
+winding = 0.0_r8
+
+if (any(abs(y_corners) >= 90.0_r8 - POLE_EDGE_TOLERANCE)) then
+   classify_pole_quad = POLE_ON_QUAD_EDGE
+   return
+endif
+
+do i = 1, 4
+   ip1 = mod(i, 4) + 1
+   dlon = lon_dist(x_corners(i), x_corners(ip1))
+   if (abs(dlon) >= 180.0_r8 - POLE_EDGE_TOLERANCE) then
+      classify_pole_quad = POLE_ON_QUAD_EDGE
+      return
+   endif
+   winding = winding + dlon
+enddo
+
+if (abs(winding) > 180.0_r8) classify_pole_quad = POLE_INSIDE_QUAD
+
+end function classify_pole_quad
+
+!------------------------------------------------------------
+!> For a location that was not found in any searchable quad, check the
+!> pole quads.  Returns QUAD_STATUS_POLE_EDGE or QUAD_STATUS_POLE_INTERIOR
+!> if the location is inside one of them, otherwise 1 (not found).
+
+function pole_quad_status(h, lon, lat)
+
+type(quad_interp_handle), intent(in) :: h
+real(r8),                 intent(in) :: lon, lat
+integer                              :: pole_quad_status
+
+integer  :: k
+real(r8) :: x_corners(4), y_corners(4)
+integer  :: pole_pos
+
+pole_quad_status = 1
+
+do k = 1, h%ii%num_pole_quads
+   if (.not. valid_quad(h, h%ii%pole_quad_lon(k), h%ii%pole_quad_lat(k), &
+                        x_corners, y_corners, pole_pos)) cycle
+
+   if (in_pole_quad(lon, lat, x_corners, y_corners)) then
+      if (h%ii%pole_position(k) == POLE_INSIDE_QUAD) then
+         pole_quad_status = QUAD_STATUS_POLE_INTERIOR
+      else
+         pole_quad_status = QUAD_STATUS_POLE_EDGE
+      endif
+      return
+   endif
+enddo
+
+end function pole_quad_status
+
+!------------------------------------------------------------
+!> Point-in-quad test that works for quads containing or touching a pole.
+!> Projects the corners and the location onto a polar stereographic plane
+!> centered on the pole nearest the quad, then uses a 2D crossing-number
+!> test with straight sides between the projected corners.
+
+function in_pole_quad(lon, lat, x_corners, y_corners)
+
+real(r8), intent(in) :: lon, lat, x_corners(4), y_corners(4)
+logical              :: in_pole_quad
+
+real(r8) :: hemi, px(4), py(4), x0, y0
+integer  :: i, j
+
+in_pole_quad = .false.
+
+! +1 north pole, -1 south pole
+hemi = sign(1.0_r8, sum(y_corners))
+
+! location in the other hemisphere cannot be in this quad
+if (lat * hemi < 0.0_r8) return
+
+call polar_stereographic(lon, lat, hemi, x0, y0)
+do i = 1, 4
+   call polar_stereographic(x_corners(i), y_corners(i), hemi, px(i), py(i))
+enddo
+
+j = 4
+do i = 1, 4
+   if ((py(i) > y0) .neqv. (py(j) > y0)) then
+      if (x0 < (px(j) - px(i)) * (y0 - py(i)) / (py(j) - py(i)) + px(i)) &
+         in_pole_quad = .not. in_pole_quad
+   endif
+   j = i
+enddo
+
+end function in_pole_quad
+
+!------------------------------------------------------------
+!> Polar stereographic projection (unit sphere) of a lon/lat in degrees,
+!> centered on the north pole (hemi = 1) or south pole (hemi = -1).
+
+subroutine polar_stereographic(lon, lat, hemi, x, y)
+
+real(r8), intent(in)  :: lon, lat, hemi
+real(r8), intent(out) :: x, y
+
+real(r8) :: r
+
+! distance from the pole, mapped to the plane
+r = tan(0.5_r8 * (90.0_r8 - hemi * lat) * deg2rad)
+x = r * cos(lon * deg2rad)
+y = r * sin(lon * deg2rad)
+
+end subroutine polar_stereographic
 
 !------------------------------------------------------------
 !>@todo FIXME if i'm doing this right, we shouldn't have
@@ -1149,11 +1241,17 @@ if(is_pole) then
    ! Need all longitude boxes
    reg_lon_ind(1) = 1
    reg_lon_ind(2) = nrx
-   ! Need to cover from lowest latitude to top box
-   lat_min = minval(y_corners)
-   reg_lat_ind(1) = int(nry * (lat_min + 90.0_r8) / 180.0_r8) + 1
-   call get_reg_lat_box(h, lat_min, reg_lat_ind(1))
-   reg_lat_ind(2) = nry
+   if (sum(y_corners) >= 0.0_r8) then
+      ! North pole: cover from lowest latitude to top box
+      lat_min = minval(y_corners)
+      call get_reg_lat_box(h, lat_min, reg_lat_ind(1))
+      reg_lat_ind(2) = nry
+   else
+      ! South pole: cover from bottom box to highest latitude
+      lat_max = maxval(y_corners)
+      reg_lat_ind(1) = 1
+      call get_reg_lat_box(h, lat_max, reg_lat_ind(2))
+   endif
 else
    ! All other quads do not contain pole (pole could be on edge but no problem)
    ! This is specific to the dipole POP grids that do not go to the south pole
@@ -1400,18 +1498,22 @@ select case (interp_handle%grid_type)
    num_inds =  interp_handle%ii%grid_num  (x_ind, y_ind)
    start_ind = interp_handle%ii%grid_start(x_ind, y_ind)
 
-   ! If there are no quads overlapping, can't do interpolation
    if(num_inds == 0) then
+      ! No quads overlapping this coarse box
       istatus = 1
-      return
+   else
+      ! Search the list of quads to see if (lon, lat) is in one
+      call get_grid_quad(lon, lat, interp_handle%ii%lons_2d, interp_handle%ii%lats_2d, &
+                         num_inds, start_ind, interp_handle%ii%grid_lon_list, &
+                         interp_handle%ii%grid_lat_list, cyclic, pole, nx, ny, &
+                         lon_bot, lat_bot, istatus)
+      if (debug > 10) print *, 'get_grid_quad returns lon/lat bot: ', lon_bot, lat_bot
    endif
 
-   ! Search the list of quads to see if (lon, lat) is in one
-   call get_grid_quad(lon, lat, interp_handle%ii%lons_2d, interp_handle%ii%lats_2d, &
-                      num_inds, start_ind, interp_handle%ii%grid_lon_list, &
-                      interp_handle%ii%grid_lat_list, cyclic, pole, nx, ny, &
-                      lon_bot, lat_bot, istatus)
-   if (debug > 10) print *, 'get_grid_quad returns lon/lat bot: ', lon_bot, lat_bot
+   ! Not found: is it in one of the pole quads left out of the search?
+   if (istatus == 1 .and. interp_handle%ii%num_pole_quads > 0) &
+      istatus = pole_quad_status(interp_handle, lon, lat)
+
    if (istatus /= 0) return
 
    ! Getting corners for accurate interpolation
@@ -1432,16 +1534,7 @@ select case (interp_handle%grid_type)
                          source, revision, revdate, text2=string2)
    endif
 
-   ! Fail if point is in one of the U boxes that go through the
-   ! pole (this could be fixed up if necessary)
-   if (lat_bot == u_pole_y .and. &
-      (lon_bot == pole_x -1 .or. lon_bot == pole_x)) then
-      istatus = 4
-      return
-   endif
-
- case (GRID_QUAD_IRREG_SPACED_REGULAR)
- case (GRID_QUAD_FULLY_REGULAR)
+ case (GRID_QUAD_IRREG_SPACED_REGULAR, GRID_QUAD_FULLY_REGULAR)
    string1 = 'this version of the call only work on fully irregular grids'
    call error_handler(E_ERR, routine, string1, source, revision, revdate)
 
@@ -2277,7 +2370,7 @@ if (debug > 10)  write(*,'(A,8F12.3)') 'test corners: a, r(1), r(2), r(3)', a, r
 do i = 1, 4
    interp_val = a + r(1)*x_corners(i) + r(2)*y_corners(i)+ r(3)*x_corners(i)*y_corners(i)
 
-   if(abs(interp_val - p(i)) > 1e-9) &
+   if(debug > 0 .and. abs(interp_val - p(i)) > 1e-9) &
       write(*, *) 'large interp residual ', i, interp_val, p(i), interp_val - p(i)
 if (debug > 10)  write(*,'(A,I3,8F12.5)') 'test corner: i, interp_val, x_corn, y_corn: ',  &
                                                         i, interp_val, x_corners(i), y_corners(i)
@@ -2308,6 +2401,90 @@ endif
 !********
 
 end subroutine quad_bilinear_interp
+
+!------------------------------------------------------------
+!> Inverse distance weighted (IDW) interpolation on a quad, using
+!> great-circle distances from (lon, lat) to the 4 corners.  The
+!> distances are computed once and used for all nitems values.
+!>
+!> Weights are 1/distance**2.  If the location is within
+!> IDW_EPSILON_RADIANS (about 1 mm) of a corner, that corner's value is
+!> returned.  Results are kept within the range of the corner values.
+
+subroutine quad_idw_interp(lon, lat, x_corners, y_corners, nitems, p, outvals)
+
+real(r8), intent(in)  :: lon, lat                 ! location, degrees
+real(r8), intent(in)  :: x_corners(4), y_corners(4) ! corner lons, lats, degrees
+integer,  intent(in)  :: nitems
+real(r8), intent(in)  :: p(4, nitems)              ! values at the corners
+real(r8), intent(out) :: outvals(nitems)
+
+real(r8), parameter :: power = 2.0_r8
+
+real(r8) :: distances(4), inv_power_dist(4)
+integer  :: i, n
+
+do i = 1, 4
+   distances(i) = great_circle_distance(lon, lat, x_corners(i), y_corners(i))
+enddo
+
+if (minval(distances) < IDW_EPSILON_RADIANS) then
+   ! avoid round off issues: use the value at the closest corner
+   outvals(:) = p(minloc(distances, 1), :)
+   return
+endif
+
+inv_power_dist = 1.0_r8 / (distances ** power)
+
+do n = 1, nitems
+   outvals(n) = sum(inv_power_dist * p(:, n)) / sum(inv_power_dist)
+
+   ! round off could, in principle, put the result outside the corner values
+   if (debug > 0 .and. &
+       (outvals(n) < minval(p(:, n)) .or. outvals(n) > maxval(p(:, n)))) then
+      write(string1, *) 'IDW interpolation result is outside of range of grid point values'
+      write(string2, *) 'Interpolated value, min and max are: ', &
+                        outvals(n), minval(p(:, n)), maxval(p(:, n))
+      call error_handler(E_MSG, 'quad_idw_interp', string1, source, text2=string2)
+   endif
+
+   outvals(n) = max(outvals(n), minval(p(:, n)))
+   outvals(n) = min(outvals(n), maxval(p(:, n)))
+enddo
+
+end subroutine quad_idw_interp
+
+!------------------------------------------------------------
+!> Great-circle distance in radians between two points given in degrees.
+!> Same calculation as the threed_sphere location_mod get_dist()
+!> (horizontal only, approximate_distance = .false.), done here so that
+!> this module does not depend on a particular location module.
+
+function great_circle_distance(lon1, lat1, lon2, lat2)
+
+real(r8), intent(in) :: lon1, lat1, lon2, lat2
+real(r8)             :: great_circle_distance
+
+real(r8) :: rlat1, rlat2, lon_dif, rtemp
+
+rlat1   = lat1 * deg2rad
+rlat2   = lat2 * deg2rad
+lon_dif = lon1 * deg2rad - lon2 * deg2rad
+
+if (abs(rlat1) >= PI/2.0_r8 .or. abs(rlat2) >= PI/2.0_r8 .or. lon_dif == 0.0_r8) then
+   great_circle_distance = abs(rlat2 - rlat1)
+else
+   rtemp = sin(rlat2) * sin(rlat1) + cos(rlat2) * cos(rlat1) * cos(lon_dif)
+   if (rtemp < -1.0_r8) then
+      great_circle_distance = PI
+   else if (rtemp > 1.0_r8) then
+      great_circle_distance = 0.0_r8
+   else
+      great_circle_distance = acos(rtemp)
+   endif
+endif
+
+end function great_circle_distance
 
 
 !----------------------------------------------------------------------
@@ -2537,7 +2714,6 @@ in_array(:, 1) = invals
 call quad_lon_lat_evaluate_ii_array(interp_handle, lon, lat, four_lons, four_lats, &
                                     1, in_array, out_array, istatus)
 outval = out_array(1)
-istatus = 0
 
 end subroutine quad_lon_lat_evaluate_ii_single
 
@@ -2562,7 +2738,7 @@ integer  :: e
 
 character(len=*), parameter :: routine = 'quad_lon_lat_evaluate:quad_lon_lat_evaluate_ii_array'
 
-! Full bilinear interpolation for quads
+! Bilinear or inverse distance weighted interpolation for quads
 if(interp_handle%grid_type == GRID_QUAD_FULLY_IRREGULAR) then
 
    ! lons and lats are integer indices.  x_corners and y_corners are the real*8 locations.
@@ -2581,11 +2757,16 @@ if(interp_handle%grid_type == GRID_QUAD_FULLY_IRREGULAR) then
    if (debug > 10) write(*,'(A,8F12.3)') 'evaluate: y_corners = ', y_corners
 
    if (debug > 10) write(*,'(A,8F12.3)') 'evaluate: invals ens1 = ', invals(:, 1)
-   do e = 1, nitems
-      call quad_bilinear_interp(lon, lat, x_corners, y_corners, &
-                        interp_handle%opt%spans_lon_zero, invals(:,e), outvals(e), istatus)
-      if (istatus /= 0) return
-   enddo
+   select case (interp_handle%opt%interp_method)
+      case (QUAD_INTERP_IDW)
+         call quad_idw_interp(lon, lat, x_corners, y_corners, nitems, invals, outvals)
+      case default
+         do e = 1, nitems
+            call quad_bilinear_interp(lon, lat, x_corners, y_corners, &
+                              interp_handle%opt%spans_lon_zero, invals(:,e), outvals(e), istatus)
+            if (istatus /= 0) return
+         enddo
+   end select
    if (debug > 10) write(*,'(A,8F12.3)') 'evaluate: outvals ens1 = ', outvals(1)
 else
    string1 = 'wrong interface for this grid'

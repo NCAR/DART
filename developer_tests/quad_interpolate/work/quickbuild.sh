@@ -16,6 +16,7 @@ programs=(
 
 serial_programs=(
 test_quad_irreg_interp
+test_quad_pole_idw
 test_quad_reg_interp
 )
 
