@@ -174,7 +174,7 @@ end type
 !  * One type containing the file options
 !  * Three restart_names_types: in, prior_out, posterior_out.
 ! File info type is public so the restart names can be passed to read and write routines
-! using, for example, file_info_type%restart_files_out_prior
+! using, for example, file_info_type%restart_files_out_prior 
 
 type file_info_type
    !private
@@ -227,7 +227,7 @@ character(len=*),         intent(in) :: routine_name
 
 if ( .not. restart_names%initialized ) then
    call error_handler(E_ERR, routine_name, &
-           ':: io_filenames_init must be used to initialize file_info_type', source)
+           ':: io_filenames_init must be used to initialize restart_names', source)
 endif
 
 end subroutine assert_restart_names_initialized
