@@ -1429,7 +1429,7 @@ do k = 1, num_close
       endif
    endif
 
-   enddo
+enddo
 
 end subroutine get_close_state
 
@@ -1880,6 +1880,8 @@ MyLoop : do i = 1, MAX_STATE_VARIABLES
 
    ngood = ngood + 1
 enddo MyLoop
+
+!!! NOTE: NAMELIST DOES NOT HAVE THE WORD "CLAMP" HERE LIKE IT DOES IN SOME BRANCHES
 
 if (ngood == MAX_STATE_VARIABLES) then
    string1 = 'WARNING: There is a possibility you need to increase ''MAX_STATE_VARIABLES'''
@@ -3878,9 +3880,10 @@ integer :: imask
 logical :: if_cell
 
 if_cell = .true.    ! default is cells, not edges.
-imask   = bdyMaskCell(cellid)
 
 if (present(is_it_cell)) if_cell = is_it_cell
+
+if(if_cell) imask   = bdyMaskCell(cellid)
 
 if (global_grid) then
     get_analysis_weight = 1.0_r8

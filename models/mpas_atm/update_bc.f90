@@ -41,7 +41,7 @@ use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_close_file, &
                                  NF90_MAX_NAME, &
                                  nc_get_variable, nc_put_variable, &
-                                 nc_get_variable_size
+                                 nc_get_variable_size, nc_dimension_exists
 
 implicit none
 
@@ -92,6 +92,7 @@ real(r8) :: weight
 
 character(len=NF90_MAX_NAME) :: bvarname, avarname
 
+logical                      :: has_nEdges
 !----------------------------------------------------------------------
 
 call initialize_utilities(progname=source)
@@ -131,19 +132,32 @@ fileloop: do        ! until out of files
       call error_handler(E_ERR,source,string1,source)
    endif
 
+   ! See if nEdges is in the files
+   has_nEdges = nc_dimension_exists(ncAnlID, 'nEdges')
+
    ! Check dimension size in both files
    nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      source)
    nCellsB      = nc_get_dimension_size(ncBdyID, 'nCells',      source)
    nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', source)
    nVertLevelsB = nc_get_dimension_size(ncBdyID, 'nVertLevels', source)
-   nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
-   nEdgesB      = nc_get_dimension_size(ncBdyID, 'nEdges',      source)
+   if(has_nEdges) then
+      nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
+      nEdgesB      = nc_get_dimension_size(ncBdyID, 'nEdges',      source)
+   endif
  
    ! Confirm number of cells, levels and edges is the same in the template and input files 
-   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. nEdgesA /= nEdges .or. &
-      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels .or. nEdgesB /= nEdges) then  
-      write(string1,*) 'Domain size mismatches'
+   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. &
+      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels) then  
+      write(string1,*) 'Domain size mismatches in nCells or nVertLevels'
       call error_handler(E_ERR,'update_bc',string1,source)
+   endif
+
+   ! Confirm number of edges is the same in the template and input files 
+   if(has_nEdges) then
+      if(nEdgesA /= nEdges .or. nEdgesB /= nEdges) then
+         write(string1,*) 'Domain size mismatches in nEdges'
+         call error_handler(E_ERR,'update_bc',string1,source)
+      endif
    endif
 
    ! Following block currently not supported --------------------

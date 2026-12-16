@@ -41,7 +41,8 @@ use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_open_file_readwrite, &
                                  nc_get_variable, nc_put_variable, &
                                  nc_close_file, nc_get_variable_size, &
-                                 nc_get_variable_info, nc_get_dimension_size
+                                 nc_get_variable_info, nc_get_dimension_size, &
+                                 nc_dimension_exists
 
 use direct_netcdf_mod, only    : clamp_variable
                                  
@@ -74,6 +75,7 @@ integer :: nCellsA, nCellsB, nVertLevelsA, nVertLevelsB ,nEdgesA, nEdgesB
 integer :: nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels
 real(r8), allocatable :: u(:,:), ucell(:,:), vcell(:,:) 
 real(r8), allocatable :: ucell_dart(:,:), vcell_dart(:,:)
+logical               :: has_nEdges
 !----------------------------------------------------------------------
 
 call initialize_utilities(progname=source)
@@ -111,19 +113,32 @@ fileloop: do        ! until out of files
      call error_handler(E_ERR,'update_mpas_states',string1,source)
   endif
 
+   ! See if nEdges is in the files
+   has_nEdges = nc_dimension_exists(ncAnlID, 'nEdges')
+   
    ! Check dimension size in both files and template
    nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      source)
    nCellsB      = nc_get_dimension_size(ncBckID, 'nCells',      source)
    nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', source)
    nVertLevelsB = nc_get_dimension_size(ncBckID, 'nVertLevels', source)
-   nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
-   nEdgesB      = nc_get_dimension_size(ncBckID, 'nEdges',      source)
+   if(has_nEdges) then
+      nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',   source)
+      nEdgesB      = nc_get_dimension_size(ncBckID, 'nEdges',   source)
+   endif
 
-   ! Confirm number of cells, levels and edges is the same in the template and input files 
-   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. nEdgesA /= nEdges .or. &
-      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels .or. nEdgesB /= nEdges) then
-      write(string1,*) 'Domain size mismatches'
-      call error_handler(E_ERR,'update_bc',string1,source)
+   ! Confirm number of cells and levels  is the same in the template and input files 
+   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. &
+      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels) then
+      write(string1,*) 'Domain size mismatches in nCells or nVertLevels'
+      call error_handler(E_ERR,'update_mpas_states',string1,source)
+   endif
+
+   ! Confirm number of edges is the same in the template and input files 
+   if(has_nEdges) then
+      if(nEdgesA /= nEdges .or. nEdgesB /= nEdges) then
+         write(string1,*) 'Domain size mismatches in nEdges'
+         call error_handler(E_ERR,'update_mpas_states',string1,source)
+      endif
    endif
 
   ! Copy variables that are not wind from analysis to background
