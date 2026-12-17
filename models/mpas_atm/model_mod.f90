@@ -1220,10 +1220,6 @@ integer  :: num_variables
 integer  :: i, j
 integer(i8), allocatable :: var_list(:)
 
-interf_provided = .false.
-
-return
-
 num_variables = get_num_variables(anl_domid)
 
 ! Get min and max of each variable in each domain
