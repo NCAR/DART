@@ -467,11 +467,13 @@ if(inf_flavor(PRIOR_INF) == RELAXATION_TO_PRIOR_SPREAD) &
    call error_handler(E_ERR, 'validate_inflate_options', &
    'RTPS inflation (type 4) only supported for Posterior inflation', source)
 
-! Cannot select posterior options if not computing posterior
-if(.not. compute_posterior .and. inf_flavor(POSTERIOR_INF) /= NO_INFLATION) then
+! Cannot select posterior inflation if not computing posterior.
+! RTPS does not use posterior forward operators, so it is allowed.
+if(.not. compute_posterior .and. inf_flavor(POSTERIOR_INF) /= NO_INFLATION &
+                           .and. inf_flavor(POSTERIOR_INF) /= RELAXATION_TO_PRIOR_SPREAD) then
    write(string1, *) 'cannot enable posterior inflation if not computing posterior values'
    call error_handler(E_ERR,'validate_inflate_options', string1, source, &
-           text2='"compute_posterior" is false; posterior inflation flavor must be 0')
+           text2='"compute_posterior" is false; posterior inflation flavor must be 0 or 4 (RTPS)')
 endif
 
 ! RTPS needs a single parameter from namelist: inf_initial(2).  

@@ -231,8 +231,11 @@ prior inflation and the second controls the posterior inflation.
 |                              |                     | posterior values in the obs_seq.final     |
 |                              |                     | file. Those are rarely worth examining.   |
 |                              |                     | Saves time and memory. Posterior          |
-|                              |                     | inflation is not possible. For backwards  |
-|                              |                     | compatibility the default ``.true.``      |
+|                              |                     | inflation is not possible, except for     |
+|                              |                     | RTPS (inf_flavor 4) which does not need   |
+|                              |                     | to calculate posterior fwd operators.     |
+|                              |                     | For backwards compatibility the default   |
+|                              |                     | ``.true.``                                |
 +------------------------------+---------------------+-------------------------------------------+
 | ens_size                     | integer             | Size of ensemble.                         |
 +------------------------------+---------------------+-------------------------------------------+
