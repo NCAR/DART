@@ -34,11 +34,7 @@ use           netcdf
 
 implicit none
 
-! version controlled file description for error handling, do not edit
-character(len=256), parameter :: source   = &
-   "$URL$"
-character(len=32 ), parameter :: revision = "$Revision$"
-character(len=128), parameter :: revdate  = "$Date$"
+character(len=256), parameter :: source   = 'convert_aura.f90'
 
 integer, parameter :: num_copies = 1,   &   ! number of copies in sequence
                       num_qc     = 1        ! number of QC entries
@@ -93,7 +89,7 @@ if (do_nml_term()) write(     *     , nml=convert_aura_nml)
 if (aura_netcdf_file /= '' .and. aura_netcdf_filelist /= '') then
   call error_handler(E_ERR, 'convert_aura_cdf',                     &
                      'One of aura_netcdf_file or filelist must be NULL', &
-                     source, revision, revdate)
+                     source)
 endif
 if (aura_netcdf_filelist /= '') from_list = .true.
 
@@ -103,7 +99,7 @@ if (from_list) then
   if (nfiles < 1) then
     call error_handler(E_ERR, 'convert_aura', &
                        'cannot read file list '//trim(aura_netcdf_filelist), &
-                       source, revision, revdate)
+                       source)
   endif
   num_new_obs = (400 * 40000) * nfiles
 else
@@ -306,7 +302,7 @@ end do
 utc_elapsed = tai93 - real(nleap_sec, r8)
 if (utc_elapsed < 0.0_r8) then
    write(msgstring, *) 'MLS Time before 1993-01-01 (TAI93 seconds): ', tai93
-   call error_handler(E_ERR, 'tai93_to_utc', msgstring, source, revision, revdate)
+   call error_handler(E_ERR, 'tai93_to_utc', msgstring, source)
 endif
 
 utc_days = int(utc_elapsed / 86400.0_r8)
