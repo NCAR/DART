@@ -26,8 +26,6 @@
   aura_netcdf_file = '/glade/scratch/nickp/aura_data/MLS_T_2011-273.nc',
   aura_netcdf_filelist = '',
   aura_outfile = '/glade/scratch/nickp/aura_data/daily_obs_seq/obs_seq.auramls_2011273',
-  aura_yr = 2011,
-  aura_doy = 273,
  /
 
 

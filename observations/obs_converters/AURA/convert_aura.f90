@@ -47,14 +47,13 @@ integer, parameter :: num_copies = 1,   &   ! number of copies in sequence
 character (len=130) :: msgstring, next_infile
 character (len=80) :: name
 
-integer :: iyear,iday,imonth,idoy,ihr,imin,isec,nalt,nevent,ialt,ievent, &
+integer :: nalt,nevent,ialt,ievent, &
            nfiles,ncid,varid,filenum,io,iunit,obs_num,num_new_obs,k,osec,oday
 logical :: file_exist, first_obs, did_obs, from_list = .false.
 
-real(r8) :: qc,oerr,pres_out
+real(r8) :: qc,oerr,pres_out,obs_lon
 
 real(r8), allocatable :: lat(:), lon(:), pres(:),temp(:,:),qual(:),conv(:),time(:)
-real(r8), allocatable :: localsolartime(:)
 
 type(obs_def_type)      :: obs_def
 type(obs_sequence_type) :: obs_seq
@@ -66,10 +65,9 @@ type(time_type)         :: time_obs, time_anal, prev_time
 character(len=128) :: aura_netcdf_file     = 'aura_input.nc'
 character(len=128) :: aura_netcdf_filelist = 'aura_input_list'
 character(len=128) :: aura_outfile        = 'obs_seq.aura'
-integer :: aura_yr=2011,aura_doy = 1
 
 namelist /convert_aura_nml/ aura_netcdf_file, aura_netcdf_filelist, &
-                             aura_outfile,aura_yr,aura_doy
+                             aura_outfile
 
 ! initialize some values
 obs_num = 1
@@ -101,13 +99,16 @@ if (aura_netcdf_filelist /= '') from_list = .true.
 
 ! Define Number of observations:
 if (from_list) then
+  call find_textfile_dims(aura_netcdf_filelist, nfiles)
+  if (nfiles < 1) then
+    call error_handler(E_ERR, 'convert_aura', &
+                       'cannot read file list '//trim(aura_netcdf_filelist), &
+                       source, revision, revdate)
+  endif
   num_new_obs = (400 * 40000) * nfiles
 else
   num_new_obs = (400 * 40000 )
 endif
-
-! output date
-print *, 'OUTPUTING FOR YR=',aura_yr,'DOY=',aura_doy
 
 !  either read existing obs_seq or create a new one
 call static_init_obs_sequence()
@@ -176,7 +177,6 @@ fileloop: do  ! until out of files
    allocate( temp(nalt,nevent) )
    allocate( qual(nevent) )
    allocate( conv(nevent) )
-   allocate( localsolartime(nevent) )
 
    ! read in the latitude array
    call nc_check( nf90_inq_varid(ncid, "Latitude", varid) ,'inq varid Lat')
@@ -200,11 +200,8 @@ fileloop: do  ! until out of files
    ! convergence
    call nc_check( nf90_inq_varid(ncid, "Convergence", varid) ,'inq varid conv')
    call nc_check( nf90_get_var(ncid, varid, conv)        ,'get_var   conv')
-   ! LST
-   call nc_check( nf90_inq_varid(ncid, "LocalSolarTime", varid) ,'inq varid lst')
-   call nc_check( nf90_get_var(ncid, varid, localsolartime)        ,'get_var   lst')
 
-   ! read the date/time
+   ! read the date/time (TAI93: seconds since 1993-01-01 00:00:00 UTC, including leap seconds)
    call nc_check( nf90_inq_varid(ncid, "Time", varid) ,'inq varid time')
    call nc_check( nf90_get_var(ncid, varid, time)        ,'get_var   time')
    
@@ -214,29 +211,19 @@ fileloop: do  ! until out of files
    ! now loop through each event / altitude and add to obs sequence file
    do ievent=1,nevent
 
+     ! observation time (UTC) and longitude [0,360) are the same for every level
+     time_obs = tai93_to_utc(time(ievent))
+     call get_time(time_obs,osec,oday)
+
+     obs_lon = lon(ievent)
+     if (obs_lon < 0.0_r8) obs_lon = obs_lon + 360.0_r8
+
      do ialt=1,nalt
-
-       !calculate seconds from LST
-       isec = int( (localsolartime(ievent)-(lon(ievent)/15.))/24.*86400. )
-       if (isec.le.0) isec = isec + 86400       
-       if (isec.ge.86400) isec = isec - 86400       
-
-       iyear = aura_yr ! yr & day are inputs
-       idoy = aura_doy 
-       call convert_day(iyear,idoy,imonth,iday)
 
        if (temp(ialt,ievent).ne.-999. .and. & ! data is missing
            qual(ievent).ge.0.65 .and. & !specified quality check
            conv(ievent).le.1.2 .and. & ! specified convergence
-           pres(ialt).ge.0.001 .and. pres(ialt).le.260 .and. & !good altitude range
-           isec .lt.86400 ) then 
-           
-
-         ihr = int( isec / 3600 )
-         imin = int( (isec-ihr*3600) / 60 )
-         isec = int( (isec-ihr*3600)-imin*60 )
-         time_obs = set_date(iyear,imonth,iday,ihr,imin,isec)
-         call get_time(time_obs,osec,oday)
+           pres(ialt).ge.0.001 .and. pres(ialt).le.260 ) then !good altitude range
 
          ! need to set the error (for now just take SABER error):
          call saber_error(pres(ialt),oerr)
@@ -244,10 +231,8 @@ fileloop: do  ! until out of files
          ! convert pressure from mbar(hPa) -> Pa
          pres_out = pres(ialt)*100.
 
-         if (lon(ievent).le.0) lon(ievent) = lon(ievent)+360.
-
          ! now creat the observation:
-         call create_3d_obs(lat(ievent),lon(ievent),pres_out, &
+         call create_3d_obs(lat(ievent),obs_lon,pres_out, &
                             VERTISPRESSURE,temp(ialt,ievent), &
                           AURAMLS_TEMPERATURE,oerr,oday,osec,qc,obs)
          call add_obs_to_seq(obs_seq,obs,time_obs,prev_obs,prev_time,first_obs)
@@ -287,34 +272,50 @@ endif
 
 contains
 
-subroutine convert_day(iyear,idoy,imonth,iday)
-! NMP - Subroutine to convert from yr,doy to yr,mon,day
+function tai93_to_utc(tai93) result(utc_time)
+! Convert MLS 'Time' (TAI93: elapsed SI seconds since 1993-01-01 00:00:00 UTC,
+! counting leap seconds) to a DART time_type in UTC, rounded to the nearest second.
 
+real(r8), intent(in) :: tai93
+type(time_type)      :: utc_time
 
- integer, intent(in)   :: iyear
- integer, intent(in)   :: idoy
- integer, intent(out)  :: imonth
- integer, intent(out)  :: iday
+! UTC year and month on whose first day, at 00:00:00, each leap second since
+! 1993-01-01 took effect. Add new entries here when IERS announces more
+! leap seconds (IERS Bulletin C).
+integer, parameter :: nleap = 10
+integer, parameter :: leap_year(nleap)  = (/ 1993, 1994, 1996, 1997, 1999, &
+                                             2006, 2009, 2012, 2015, 2017 /)
+integer, parameter :: leap_month(nleap) = (/    7,    7,    1,    7,    1, &
+                                                1,    1,    7,    7,    1 /)
 
- integer :: t
+type(time_type) :: epoch
+integer         :: i, nleap_sec, leap_sec, leap_day, utc_days, utc_secs
+real(r8)        :: utc_elapsed
 
- t = 0
- if(modulo(iyear, 4) == 0) t = 1
+epoch = set_date(1993, 1, 1, 0, 0, 0)
 
- if(modulo(iyear, 400) /= 0 .and. modulo(iyear, 100) == 0) t = 0
+! count the leap seconds that occurred before this time. Leap second i
+! took effect when TAI93 reached (UTC seconds to that date) + i.
+nleap_sec = 0
+do i = 1, nleap
+   call get_time(set_date(leap_year(i), leap_month(i), 1, 0, 0, 0) - epoch, &
+                 leap_sec, leap_day)
+   if (tai93 >= real(leap_day, r8)*86400.0_r8 + real(i, r8)) nleap_sec = i
+end do
 
- iday = idoy
- if(idoy > 59+t) iday = iday + 2 - t
- imonth = ((iday+91)*100)/3055
- iday = (iday+91) - (imonth*3055)/100
- imonth = imonth - 2
+utc_elapsed = tai93 - real(nleap_sec, r8)
+if (utc_elapsed < 0.0_r8) then
+   write(msgstring, *) 'MLS Time before 1993-01-01 (TAI93 seconds): ', tai93
+   call error_handler(E_ERR, 'tai93_to_utc', msgstring, source, revision, revdate)
+endif
 
- if(imonth >= 1 .and. imonth <= 12) return
- write(unit=*,fmt="(a,i11,a)")  &
- "$$CALEND: DAY OF THE YEAR INPUT =",idoy," IS OUT OF RANGE."
- stop
+utc_days = int(utc_elapsed / 86400.0_r8)
+utc_secs = nint(utc_elapsed - real(utc_days, r8)*86400.0_r8)
 
-end subroutine
+! set_time carries utc_secs == 86400 over into the next day
+utc_time = epoch + set_time(utc_secs, utc_days)
+
+end function tai93_to_utc
 
 
 subroutine saber_error(pres,err)
