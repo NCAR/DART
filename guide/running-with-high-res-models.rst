@@ -54,7 +54,7 @@ namelist settings are set appropriately and fit your system's resources and assi
        output_sd                = .true.,
        num_output_state_members = 0,         ! or a small subset of the ensemble
        write_all_stages_at_end  = .false.,
-       compute_posterior        = .false.,   ! switch to .true. if you want posterior inflation or need O-A diagnostics
+       compute_posterior        = .false.,   ! switch to .true. if you want non-RTPS posterior inflation or need O-A diagnostics
        num_output_obs_members   = 0          ! or a small subset of the ensemble
     /
 
@@ -221,7 +221,8 @@ These options are set in the ``&filter_nml`` namelist in ``input.nml`` unless no
    ``obs_seq.final``. They do not change the assimilation result. Setting this to ``.false.`` skips the 
    posterior forward operator calculation, saving time and memory, and halves the number of ensemble copies 
    written to ``obs_seq.final``. It is recommended to set this to ``.false.`` for large models, unless you explicitly 
-   need the posterior forward operators for specific diagnostics or posterior inflation.
+   need the posterior forward operators for specific diagnostics or posterior inflation. RTPS posterior
+   inflation (``inf_flavor = 4``) does not need posterior forward operators.
 
 ``num_output_obs_members`` (default: ``0``)
    The number of ensemble members whose forward operator values are written to ``obs_seq.final``, in addition to
@@ -249,7 +250,7 @@ To summarize, these are the recommended settings for large, memory-limited model
        output_sd                = .true.,
        num_output_state_members = 0,         ! or a small subset of the ensemble
        write_all_stages_at_end  = .false.,
-       compute_posterior        = .false.,   ! switch to .true. if you want posterior inflation or need O-A diagnostics
+       compute_posterior        = .false.,   ! switch to .true. if you want non-RTPS posterior inflation or need O-A diagnostics
        num_output_obs_members   = 0          ! or a small subset of the ensemble
     /
 
