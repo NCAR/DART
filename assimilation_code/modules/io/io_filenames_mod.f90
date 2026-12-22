@@ -227,7 +227,7 @@ character(len=*),         intent(in) :: routine_name
 
 if ( .not. restart_names%initialized ) then
    call error_handler(E_ERR, routine_name, &
-           ':: io_filenames_init must be used to initialize file_info_type', source)
+           ':: io_filenames_init must be used to initialize restart_names', source)
 endif
 
 end subroutine assert_restart_names_initialized
