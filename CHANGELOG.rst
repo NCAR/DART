@@ -22,6 +22,21 @@ individual files.
 
 The changes are now listed with the most recent at the top.
 
+**December 22 2026 :: ifx fix for threed_sphere location. Tag v11.27.1**
+
+Bug fixes:
+
+- threed_sphere location_mod: arguments to acos/asin are now clamped to
+  [-1,1] instead of using if/else branches to avoid ifx speculatively
+  evaluating out-of-range values and producing NaNs.
+- | Corrected the error message from io_filenames_init for restart file names
+  | *contributed by Meadow Young, BVSD*
+
+Documentation update:
+
+- Removed out-of-date async info from docs
+
+
 **November 25 2026 :: WRF WRF-Chem Unified Model Interface. Tag v11.27.0**
 
 - New model_mod for WRF and WRF-Chem added as models/wrf_unified 
