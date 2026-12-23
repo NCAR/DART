@@ -1,0 +1,29 @@
+&preprocess_nml
+   overwrite_output        = .true.
+   input_obs_qty_mod_file  = '../../../../assimilation_code/modules/observations/DEFAULT_obs_kind_mod.F90'
+   output_obs_qty_mod_file = '../../../../assimilation_code/modules/observations/obs_kind_mod.f90'
+   input_obs_def_mod_file  = '../../../../observations/forward_operators/DEFAULT_obs_def_mod.F90'
+   output_obs_def_mod_file = '../../../../observations/forward_operators/obs_def_mod.f90'
+   obs_type_files          = '../../../../observations/forward_operators/obs_def_reanalysis_bufr_mod.f90'
+   quantity_files          = '../../../../assimilation_code/modules/observations/atmosphere_quantities_mod.f90'
+  /
+
+&obs_kind_nml
+  /
+
+&location_nml
+   horiz_dist_only                          = .false.
+   vert_normalization_pressure              = 100000.0
+   vert_normalization_height                = 10000.0
+   vert_normalization_level                 = 20.0
+   vert_normalization_scale_height          = 5.0
+   special_vert_normalization_obs_types     = 'RADIOSONDE_TEMPERATURE'
+   special_vert_normalization_pressures     = 5000.0
+   special_vert_normalization_heights       = 1000.0
+   special_vert_normalization_levels        = 2.0
+   special_vert_normalization_scale_heights = 0.5
+  /
+
+&utilities_nml
+   module_details = .false.
+  /
