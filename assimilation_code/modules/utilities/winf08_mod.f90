@@ -75,7 +75,7 @@ else
    my_num_vars = state_ens_handle%my_num_vars
 
    call mpi_type_size(datasize, bytesize, ierr)
-   window_size = my_num_vars*state_ens_handle%num_copies*bytesize
+   window_size = int(my_num_vars, MPI_ADDRESS_KIND)*state_ens_handle%num_copies*bytesize
 
    ! Expose local memory to RMA operation by other processes in a communicator.
    call mpi_win_create(state_ens_handle%copies, window_size, bytesize, MPI_INFO_NULL, get_dart_mpi_comm(), state_win, ierr)
@@ -112,7 +112,7 @@ if (use_distributed_mean) then
    ! find out how many variables I have
    my_num_vars = mean_ens_handle%my_num_vars
    call mpi_type_size(datasize, bytesize, ierr)
-   window_size = my_num_vars*bytesize
+   window_size = int(my_num_vars, MPI_ADDRESS_KIND)*bytesize
 
    ! Need a simply contiguous piece of memory to pass to mpi_win_create
    ! Expose local memory to RMA operation by other processes in a communicator.
