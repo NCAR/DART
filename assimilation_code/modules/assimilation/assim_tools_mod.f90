@@ -342,6 +342,8 @@ real(r8) :: vertvalue_obs_in_localization_coord, whichvert_real
 real(r8), allocatable :: close_obs_dist(:)
 real(r8), allocatable :: close_state_dist(:)
 
+logical :: zero_spread(num_groups)
+
 integer(i8) :: state_index
 integer(i8), allocatable :: my_state_indx(:)
 integer(i8), allocatable :: my_obs_indx(:)
@@ -727,7 +729,19 @@ SEQUENTIAL_OBS: do i = 1, obs_ens_handle%num_vars
       obs_prior_var(group) = sum((obs_prior(grp_bot:grp_top) - obs_prior_mean(group))**2) / &
          (grp_size - 1)
       if (obs_prior_var(group) < 0.0_r8) obs_prior_var(group) = 0.0_r8
+
+      ! Check for zero spread. Identical members can give a tiny nonzero variance
+      ! because sum(x)/n may differ from x by round-off, so also test the members directly.
+      zero_spread(group) = obs_prior_var(group) <= 0.0_r8 .or. &
+                           all(obs_prior(grp_bot:grp_top) == obs_prior(grp_bot))
    end do
+
+   ! If the obs has zero spread in every group, the state and obs increments are zero
+   ! (reg_coef = 0) and the state space inflation is unchanged: varying because correl = 0,
+   ! single because the likelihood does not depend on inflation when the prior variance is 0.
+   ! Skip the inflation update, get_close calls and update loops. obs_prior is identical on
+   ! all tasks, so every task cycles together and the collective calls below stay matched.
+   if (all(zero_spread)) cycle SEQUENTIAL_OBS
 
    ! Compute updated values for single state space inflation
    if(local_single_ss_inflate) then
