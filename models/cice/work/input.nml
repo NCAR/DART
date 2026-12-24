@@ -190,6 +190,10 @@
    /
 
 
+&quad_interpolate_nml
+   /
+
+
 &location_nml
    horiz_dist_only      = .true.
    approximate_distance = .false.

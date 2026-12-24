@@ -87,6 +87,34 @@ Description of each namelist entry
 | model_state_variables        | character(*)  | List of model state variables   |
 +------------------------------+---------------+---------------------------------+
 
+Interpolation
+-------------
+
+``model_interpolate`` uses ``quad_utils_mod`` (``models/utilities``) to find the
+grid quad containing an observation and to interpolate within it. The T grid
+(cell centers) and the U grid (cell corners) each have their own interpolation
+handle. Values are interpolated with inverse distance weighting (IDW), using
+great-circle distances to the four corners of the quad.
+
+A location fails to interpolate (non-zero ``istatus``) if:
+
+- it is not in any quad whose four corners are all ocean (``istatus = 1``);
+- it is in a quad on the top row of the grid (``istatus = 2``);
+- it is in a quad that has the North Pole on a side or at a corner (``istatus = 4``);
+- it is in a quad that contains the North Pole (``istatus = 5``);
+- the quantity is not supported (``istatus = 15``).
+
+``quad_utils_mod`` reads ``&quad_interpolate_nml``, which must be in ``input.nml``:
+
+.. code-block:: fortran
+
+  &quad_interpolate_nml
+     debug     = 0
+     do_rotate = .false.
+  /
+
+``do_rotate`` only affects bilinear interpolation, so CICE does not use it.
+
 
 Postprocessing
 ---------------
