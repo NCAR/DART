@@ -1819,7 +1819,8 @@ real(r8),  intent(out) :: fract
 integer,   intent(out) :: istatus
 
 ! Local storage
-integer :: i, north, south, start, end, increment
+integer  :: i, start, end, increment
+real(r8) :: north, south
 
 ! Success should return 0, failure a positive number.
 istatus = 0
