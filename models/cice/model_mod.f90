@@ -47,56 +47,11 @@ use         utilities_mod, only : register_module, error_handler,               
                                   do_nml_file, do_nml_term
 
 ! to add more kinds, edit ../../obs_kind/DEFAULT_obs_kind_mod.F90
-use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &  
-                                  QTY_SEAICE_AGREG_VOLUME    , &
-                                  QTY_SEAICE_AGREG_SNOWVOLUME, &
-                                  QTY_SEAICE_AGREG_THICKNESS , &
-                                  QTY_SEAICE_AGREG_SNOWDEPTH , &
+use          obs_kind_mod, only : QTY_SEAICE_AGREG_CONCENTR  , &
                                   QTY_SEAICE_CATEGORY        , &
                                   QTY_U_SEAICE_COMPONENT     , &
                                   QTY_V_SEAICE_COMPONENT     , &
-                                  QTY_SEAICE_ALBEDODIRVIZ    , &
-                                  QTY_SEAICE_ALBEDODIRNIR    , &
-                                  QTY_SEAICE_ALBEDOINDVIZ    , &
-                                  QTY_SEAICE_ALBEDOINDNIR    , &
-                                  QTY_SEAICE_CONCENTR        , &
-                                  QTY_SEAICE_VOLUME          , &
-                                  QTY_SEAICE_SNOWVOLUME      , &
-                                  QTY_SEAICE_SURFACETEMP     , &
-                                  QTY_SEAICE_FIRSTYEARAREA   , &
-                                  QTY_SEAICE_ICEAGE          , &
-                                  QTY_SEAICE_LEVELAREA       , &
-                                  QTY_SEAICE_LEVELVOLUME     , &
-                                  QTY_SEAICE_MELTPONDAREA    , &
-                                  QTY_SEAICE_MELTPONDDEPTH   , &
-                                  QTY_SEAICE_MELTPONDLID     , &
-                                  QTY_SEAICE_MELTPONDSNOW    , &
-                                  QTY_SEAICE_SALINITY001     , &
-                                  QTY_SEAICE_SALINITY002     , &
-                                  QTY_SEAICE_SALINITY003     , &
-                                  QTY_SEAICE_SALINITY004     , &
-                                  QTY_SEAICE_SALINITY005     , &
-                                  QTY_SEAICE_SALINITY006     , &
-                                  QTY_SEAICE_SALINITY007     , &
-                                  QTY_SEAICE_SALINITY008     , &
-                                  QTY_SEAICE_ICEENTHALPY001  , &
-                                  QTY_SEAICE_ICEENTHALPY002  , &
-                                  QTY_SEAICE_ICEENTHALPY003  , &
-                                  QTY_SEAICE_ICEENTHALPY004  , &
-                                  QTY_SEAICE_ICEENTHALPY005  , &
-                                  QTY_SEAICE_ICEENTHALPY006  , &
-                                  QTY_SEAICE_ICEENTHALPY007  , &
-                                  QTY_SEAICE_ICEENTHALPY008  , &
-                                  QTY_SEAICE_SNOWENTHALPY001 , &
-                                  QTY_SEAICE_SNOWENTHALPY002 , &
-                                  QTY_SEAICE_SNOWENTHALPY003 , &
-                                  QTY_DRY_LAND               , &
-                                  QTY_SOM_TEMPERATURE        , &
-                                  QTY_SEAICE_FY              , &
-                                  QTY_SEAICE_AGREG_FY        , &
-                                  QTY_SEAICE_AGREG_SURFACETEMP,&
-                                  get_index_for_quantity     , &
-                                  get_name_for_quantity
+                                  QTY_DRY_LAND
 
 use     mpi_utilities_mod, only : my_task_id, task_count
 
@@ -114,7 +69,7 @@ use  ensemble_manager_mod, only : ensemble_type
 use distributed_state_mod, only : get_state
 
 use   state_structure_mod, only : add_domain, get_model_variable_indices, &
-                                  get_num_variables, get_index_start, &
+                                  get_num_variables, get_dart_vector_index, &
                                   get_num_dims, get_domain_size, state_structure_info, &
                                   get_varid_from_kind, get_kind_index
 
@@ -312,6 +267,13 @@ logical :: dipole_grid
 
 ! global domain id to be used by routines in state_structure_mod
 integer :: domain_id
+
+! istatus values set by model_interpolate.
+! Codes from the quad search (1, 2, 4, 5) are set by the grid search routines.
+integer, parameter :: LAND_POINT            = 3   ! a quad corner is dry land
+integer, parameter :: QTY_NOT_IN_STATE      = 15  ! quantity not in the state
+integer, parameter :: CATEGORY_OUT_OF_RANGE = 16  ! category from location not in 1..Ncat
+integer, parameter :: UNKNOWN_ERROR         = 99
 
 
 !------------------------------------------------------------------
@@ -799,240 +761,76 @@ end function get_model_size
 
 !------------------------------------------------------------------
 
-subroutine model_interpolate(state_handle, ens_size, location, obs_type, expected_obs, istatus)
+subroutine model_interpolate(state_handle, ens_size, location, qty, expected_obs, istatus)
 
  type(ensemble_type), intent(in) :: state_handle
  integer,             intent(in) :: ens_size
  type(location_type), intent(in) :: location
- integer,             intent(in) :: obs_type
+ integer,             intent(in) :: qty
  integer,            intent(out) :: istatus(ens_size)
  real(r8),           intent(out) :: expected_obs(ens_size) !< array of interpolated values
 
-! Model interpolate will interpolate any state variable (all on tracer grid for now) to
-! the given location given a state vector. The type of the variable being
-! interpolated is obs_type since normally this is used to find the expected
-! value of an observation at some location. The interpolated value is 
-! returned in interp_val and istatus is 0 for success.
+! Interpolates a single state variable (quantity qty) to the horizontal location.
+! For per-category (3D) variables the category is taken from the vertical
+! coordinate of the location. Aggregate quantities (sums over categories)
+! are computed by the forward operators in obs_def_cice_mod, not here.
+!
+! istatus values:
+!   0                      success
+!   1, 2, 4, 5             set by the quad search (see lon_lat_interpolate)
+!   LAND_POINT            (3) a corner of the quad is dry land
+!   QTY_NOT_IN_STATE      (15) qty is not in the state
+!   CATEGORY_OUT_OF_RANGE (16) category from the location is not in 1..Ncat
+!   UNKNOWN_ERROR         (99)
 
-! Local storage
-real(r8)       :: loc_array(3), llon, llat
-integer(i8)    :: base_offset
-integer        :: cat_index, cat_signal, icat, cat_signal_interm
-real(r8)       :: expected_aggr_conc(ens_size) ! array of interpolated values
-
-!Fei---need aicen*fyn to calculate the aggregate FY concentration------------
-real(r8)       :: expected_conc(ens_size)
-real(r8)       :: expected_fy(ens_size)
-real(r8)       :: expected_tsfc(ens_size)
-real(r8)       :: temp(ens_size)
-real(r8)       :: temp1(ens_size)
-!----------------------------------------------------------------------------
+real(r8) :: loc_array(3), llon, llat
+integer  :: cat_index, cat, var_id
 
 if ( .not. module_initialized ) call static_init_model
 
-! Let's assume failure.  Set return val to missing, then the code can
-! just set istatus to something indicating why it failed, and return.
-! If the interpolation is good, the interp_val will be set to the 
-! good value, and the last line here sets istatus to 0.
-! make any error codes set here be in the 10s
+expected_obs(:) = MISSING_R8
+istatus(:)      = UNKNOWN_ERROR
 
-expected_obs(:) = MISSING_R8     ! the DART bad value flag
-istatus(:) = 99                ! unknown error
-
-! Get the individual locations values
 loc_array = get_location(location)
-llon    = loc_array(1)
-llat    = loc_array(2)
+llon      = loc_array(1)
+llat      = loc_array(2)
 cat_index = int(loc_array(3))
 
-! Special case. Only used when trying to determine the number of ice categories.
-! Note the early return. The actual lat/lon is unimportant.
-
-if (obs_type == QTY_SEAICE_CATEGORY) then
+! Special case. Only used to determine the number of ice categories
+! (obs_def_cice_mod:get_number_of_ice_categories). The lat/lon is unimportant.
+if (qty == QTY_SEAICE_CATEGORY) then
    if (cat_index <= Ncat) then
       istatus      = 0
       expected_obs = cat_index
-      RETURN
+   else
+      istatus = CATEGORY_OUT_OF_RANGE
    endif
+   return
 endif
 
 if (debug > 1) then
-   print *, 'requesting interpolation of ', obs_type, ' at ', llon, llat, cat_index
+   print *, 'requesting interpolation of ', qty, ' at ', llon, llat, cat_index
 endif
 
-! The base_offset is the index of state vector that corresponds to 
-! a variable block without regard to level or location, so it can be 
-! viewed as pointing to first cat for cice 3d vars
+var_id = get_varid_from_kind(domain_id, qty)
+if (var_id < 0) then
+   istatus = QTY_NOT_IN_STATE
+   return
+endif
 
-! set the base_offset. for aggregate quantities set it to the start of the first
-! category of the appropriate kind. set the cat_signal that will be passed into 
-! the lon_lat_interpolate() routine
-! cat_signal says whether to aggregate multiple categories into a sum, interpolate a 3d var 
-! on a particular level, or interpolate a simple 2d variable.
-SELECT CASE (obs_type)
-   CASE (QTY_SEAICE_AGREG_THICKNESS )  ! these kinds require aggregating 3D vars to make a 2D var
-      cat_signal = -1 ! for extra special procedure to aggregate
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_VOLUME))  
-   CASE (QTY_SEAICE_AGREG_SNOWDEPTH )  ! these kinds require aggregating 3D vars to make a 2D var
-      cat_signal = -1 ! for extra special procedure to aggregate
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_SNOWVOLUME))  
-   CASE (QTY_SEAICE_AGREG_CONCENTR )   ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_CONCENTR))  
-   CASE (QTY_SEAICE_AGREG_VOLUME   )   ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_VOLUME))  
-   CASE (QTY_SEAICE_AGREG_SNOWVOLUME ) ! these kinds require aggregating a 3D var to make a 2D var
-      cat_signal = 0 ! for aggregate variable, send signal to lon_lat_interp
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_SNOWVOLUME))  
-   CASE (QTY_SEAICE_AGREG_SURFACETEMP) ! FEI need aicen to average the temp, have not considered open water temp yet
-      cat_signal = -3
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_SURFACETEMP))
-   CASE (QTY_SOM_TEMPERATURE) ! these kinds are 1d variables
-      cat_signal = 3
-      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SOM_TEMPERATURE))
-   CASE (QTY_SEAICE_CONCENTR       , &  ! these kinds have an additional dim for category
-         QTY_SEAICE_FY       , & 
-         QTY_SEAICE_VOLUME         , &
-         QTY_SEAICE_SNOWVOLUME     , &
-         QTY_SEAICE_SURFACETEMP    , &
-         QTY_SEAICE_FIRSTYEARAREA  , &
-         QTY_SEAICE_ICEAGE         , &
-         QTY_SEAICE_LEVELAREA      , &
-         QTY_SEAICE_LEVELVOLUME    , &
-         QTY_SEAICE_MELTPONDAREA   , &
-         QTY_SEAICE_MELTPONDDEPTH  , &
-         QTY_SEAICE_MELTPONDLID    , &
-         QTY_SEAICE_MELTPONDSNOW   , &
-         QTY_SEAICE_SALINITY001    , &
-         QTY_SEAICE_SALINITY002    , &
-         QTY_SEAICE_SALINITY003    , &
-         QTY_SEAICE_SALINITY004    , &
-         QTY_SEAICE_SALINITY005    , &
-         QTY_SEAICE_SALINITY006    , &
-         QTY_SEAICE_SALINITY007    , &
-         QTY_SEAICE_SALINITY008    , &
-         QTY_SEAICE_ICEENTHALPY001 , &
-         QTY_SEAICE_ICEENTHALPY002 , &
-         QTY_SEAICE_ICEENTHALPY003 , &
-         QTY_SEAICE_ICEENTHALPY004 , &
-         QTY_SEAICE_ICEENTHALPY005 , &
-         QTY_SEAICE_ICEENTHALPY006 , &
-         QTY_SEAICE_ICEENTHALPY007 , &
-         QTY_SEAICE_ICEENTHALPY008 , &
-         QTY_SEAICE_SNOWENTHALPY001, &
-         QTY_SEAICE_SNOWENTHALPY002, &
-         QTY_SEAICE_SNOWENTHALPY003  )
-      ! move pointer to the particular category
-      ! then treat as 2d field in lon_lat_interp
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, obs_type))
-      base_offset = base_offset + (cat_index-1) * Nx * Ny 
-      cat_signal = 1 ! now same as boring 2d field
-   CASE ( QTY_U_SEAICE_COMPONENT    , &   ! these kinds are just 2D vars
-          QTY_V_SEAICE_COMPONENT    , &
-          QTY_SEAICE_ALBEDODIRVIZ   , &
-          QTY_SEAICE_ALBEDODIRNIR   , &
-          QTY_SEAICE_ALBEDOINDVIZ   , &
-          QTY_SEAICE_ALBEDOINDNIR   )
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, obs_type))
-      cat_signal = 2 ! also boring 2d field (treat same as cat_signal 1)
-   CASE DEFAULT
-      ! Not a legal type for interpolation, return istatus error
-      istatus = 15
+if (get_num_dims(domain_id, var_id) == 3) then
+   ! per-category variable (ni, nj, ncat)
+   if (cat_index < 1 .or. cat_index > Ncat) then
+      istatus = CATEGORY_OUT_OF_RANGE
       return
-END SELECT
-
-! finally the interpolation for all sea ice kinds
-
-!Fei--------need aicen and fyn-----------------------------------
-!special treatment to calculate the aggregate fy = sum(aicen*fyn)/aice
-if (cat_signal == -2) then
-   temp = 0.0_r8
-   temp1= 0.0_r8
-   do icat = 1,Ncat
-      !reads in aicen 
-      cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_CONCENTR))
-      base_offset = base_offset + (icat-1) * Nx * Ny
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_conc, istatus)
-      !reads in fyn
-      cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_FY))
-      base_offset = base_offset + (icat-1) * Nx * Ny
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_fy, istatus)
-   temp = temp + expected_conc * expected_fy  !sum(aicen*fyn) = FY % over ice
-   temp1= temp1+ expected_conc                        !sum(aicen) = aice
-  
-      if (any(expected_conc<0.0) .or. any(expected_conc>1.0))then
-      print*,'obstype FY expected sicn:',expected_conc
-      print*,'FY sicn lat lon:',llat,llon
-      endif
-      if (any(expected_fy>1.0) .or. any(expected_fy<0.0)) then
-      print*,'obstype FY expected fyn:',expected_fy,llat,llon
-      print*,'FY fyn lat lon:',llat,llon
-      endif
-
-   end do 
-   expected_obs = temp/max(temp1,1.0e-8)  !sum(aicen*fyn)/aice = FY % in the gridcell
-else if (cat_signal == -3 ) then
-   temp = 0.0_r8
-   temp1= 0.0_r8
-   do icat = 1,Ncat
-      !reads in aicen 
-      cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_CONCENTR))
-      base_offset = base_offset + (icat-1) * Nx * Ny
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_conc, istatus)
-      !reads in Tsfcn
-      cat_signal_interm = 1
-      base_offset = get_index_start(domain_id,get_varid_from_kind(domain_id, QTY_SEAICE_SURFACETEMP))
-      base_offset = base_offset + (icat-1) * Nx * Ny
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal_interm, expected_tsfc, istatus)
-      if (any(expected_conc<0.0) .or. any(expected_conc>1.0))then
-      print*,'obstype TSFC expected sicn:',expected_conc
-      print*,'TSFC sicn lat lon:',llat,llon
-      endif
-      if (any(expected_tsfc>50.0) .or. any(expected_tsfc<-100.0)) then
-      print*,'obstype TSFC expected tsfcn:',expected_tsfc
-      print*,'TSFC tsfcn lat lon:',llat,llon
-      endif
-      temp = temp + expected_conc * expected_tsfc  !sum(aicen*Tsfcn)
-      temp1= temp1+ expected_conc                  !sum(aicen) = aice
-   end do
-   expected_obs = temp/max(temp1,1.0e-8)  !sum(aicen*Tsfcn)/aice = Tsfc ;averaged temperature over sea-ice covered portion
-   if (any(expected_obs>50.0) .or. any(expected_obs<-100.0)) then
-      print*,'obstype TSFC expected obs:',expected_obs
-      print*,'TSFC tsfc lat lon:' ,llat,llon
-      print*,'temp:',temp
-      print*,'temp1:',temp1
    endif
-
+   cat = cat_index
 else
-    call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal, expected_obs, istatus)
-      if (any(expected_obs<0.0))then
-      print*,'obstype SIC expected concs:',expected_obs
-      print*,'SIC sic negative lat lon:',llat,llon 
-      endif
-      if (any(expected_obs>1.0))then
-      print*,'obstype SIC expected concs:',expected_obs
-      print*,'SIC sic positive lat lon:',llat,llon 
-      endif
+   ! 2D variable (ni, nj)
+   cat = 1
 endif
 
-   
-
-if (cat_signal == -1) then
-      ! we need to know the aggregate sea ice concentration for these special cases
-      base_offset = get_index_start(domain_id, get_varid_from_kind(domain_id, QTY_SEAICE_CONCENTR))  
-      call lon_lat_interpolate(state_handle, ens_size, base_offset, llon, llat, obs_type, cat_signal, expected_aggr_conc, istatus)
-      expected_obs = expected_obs/max(expected_aggr_conc,1.0e-8)  ! hope this is allowed so we never divide by zero
-      
-      if (any(expected_aggr_conc<0.0) .or. any(expected_aggr_conc>1.0))then
-      print*,'obstype SIT expected conc:',expected_aggr_conc
-      print*,'SIT sic lat lon:',llat,llon
-      endif
-    
-endif
+call lon_lat_interpolate(state_handle, ens_size, var_id, cat, llon, llat, expected_obs, istatus)
 
 if (debug > 1) print *, 'interp val, istatus = ', expected_obs, istatus
 
@@ -1062,37 +860,35 @@ end subroutine model_interpolate
 ! west for all applications.
 
 !------------------------------------------------------------------
-! CMB notes: changed to deal with need to aggregate over categories
-! offset is index of variable block w/o regard to lon, lat, or cat
-subroutine lon_lat_interpolate(state_handle, ens_size, offset, lon, lat, var_type, cat_signal, expected_obs, istatus)
+! Interpolate one horizontal slice (variable var_id, category cat) to (lon, lat).
+! For 2D variables cat is ignored.
+subroutine lon_lat_interpolate(state_handle, ens_size, var_id, cat, lon, lat, expected_obs, istatus)
 type(ensemble_type), intent(in)  :: state_handle
 integer,             intent(in)  :: ens_size
-integer(i8),         intent(in)  :: offset 
+integer,             intent(in)  :: var_id
+integer,             intent(in)  :: cat
 real(r8),            intent(in)  :: lon, lat
-integer,             intent(in)  :: var_type
-integer,             intent(in)  :: cat_signal
 real(r8),            intent(out) :: expected_obs(ens_size)
 integer,             intent(out) :: istatus(ens_size)
-
-! Subroutine to interpolate to a lon lat location given the state vector
-! via state_handle. This works just on one horizontal slice.
 
 ! Local storage
 integer  :: lat_bot, lat_top, lon_bot, lon_top, num_inds, start_ind
 integer  :: x_ind, y_ind
 real(r8) :: x_corners(4), y_corners(4)
 real(r8) :: p(4,ens_size), xbot(ens_size), xtop(ens_size)
-real(r8) :: work_expected_obs(ens_size)
 real(r8) :: lon_fract, lat_fract
 logical  :: masked
 integer  :: quad_status
-integer  :: e, iterations, Niterations
-integer(i8) :: next_offset 
+integer  :: e, c, var_type
+integer  :: corner_lons(4), corner_lats(4)
 
 if ( .not. module_initialized ) call static_init_model
 
 ! Succesful return has istatus of 0
 istatus = 0
+
+! quantity of the variable, used to choose the U or T grid
+var_type = get_kind_index(domain_id, var_id)
 
 ! Get the lower left corner for either grid type
 if(dipole_grid) then
@@ -1197,65 +993,31 @@ endif
 lon_top = lon_bot + 1
 if(lon_top > nx) lon_top = 1
 
-if ( cat_signal < 1 )  then
-   Niterations = Ncat ! only iterate if aggregating over all types
-else
-   Niterations = 1 ! no need to iterate
-endif
+! Get the values at the four corners of the box or quad
+! Corners go around counterclockwise from lower left
+corner_lons = (/ lon_bot, lon_top, lon_top, lon_bot /)
+corner_lats = (/ lat_bot, lat_bot, lat_top, lat_top /)
 
-work_expected_obs = 0.0_r8
-expected_obs = 0.0_r8
-
-do iterations = 1, Niterations
-
-   ! FIXME: this should use the state structure routine 'get_dart_vector_index'
-   ! to get the start of the next category layer.  this code assumes it knows
-   ! exactly how the state vector is laid out (reasonable, but might not be true
-   ! in future versions of dart.)
-   next_offset = offset + (iterations-1) * Nx * Ny 
-
-   ! Get the values at the four corners of the box or quad
-   ! Corners go around counterclockwise from lower left
-   p(1, :) = get_val(lon_bot, lat_bot, nx, state_handle, next_offset, ens_size, var_type, masked)
+do c = 1, 4
+   p(c, :) = get_val(corner_lons(c), corner_lats(c), var_id, cat, state_handle, ens_size, masked)
    if(masked) then
-      istatus = 3
+      istatus = LAND_POINT
       return
    endif
-   
-   p(2, :) = get_val(lon_top, lat_bot, nx, state_handle, next_offset, ens_size, var_type, masked)
-   if(masked) then
-      istatus = 3
-      return
-   endif
-   
-   p(3, :) = get_val(lon_top, lat_top, nx, state_handle, next_offset, ens_size, var_type, masked)
-   if(masked) then
-      istatus = 3
-      return
-   endif
-   
-   p(4, :) = get_val(lon_bot, lat_top, nx, state_handle, next_offset, ens_size, var_type, masked)
-   if(masked) then
-      istatus = 3
-      return
-   endif
-   
-   ! Full bilinear interpolation for quads
-   if(dipole_grid) then
-      do e = 1, ens_size
-         call quad_idw_interp(lon, lat, x_corners, y_corners, p(:,e), work_expected_obs(e))
-      enddo
-   else
-      ! Rectangular bilinear interpolation - horizontal plane only
-      xbot = p(1, :) + lon_fract * (p(2, :) - p(1, :))  ! bot is really south
-      xtop = p(4, :) + lon_fract * (p(3, :) - p(4, :))  ! top is really north
-      ! Now interpolate in latitude
-      work_expected_obs = xbot + lat_fract * (xtop - xbot)
-   endif
-
-   expected_obs = expected_obs+work_expected_obs
-
 enddo
+
+! Full bilinear interpolation for quads
+if(dipole_grid) then
+   do e = 1, ens_size
+      call quad_idw_interp(lon, lat, x_corners, y_corners, p(:,e), expected_obs(e))
+   enddo
+else
+   ! Rectangular bilinear interpolation - horizontal plane only
+   xbot = p(1, :) + lon_fract * (p(2, :) - p(1, :))  ! bot is really south
+   xtop = p(4, :) + lon_fract * (p(3, :) - p(4, :))  ! top is really north
+   ! Now interpolate in latitude
+   expected_obs = xbot + lat_fract * (xtop - xbot)
+endif
 
 end subroutine lon_lat_interpolate
 
@@ -1263,15 +1025,14 @@ end subroutine lon_lat_interpolate
 ! CMB changed so bathymetry check is land check only, height was only used 
 ! for masking below bathymetry, not needed in sea ice so removed
 
-function get_val(lon_index, lat_index, nlon, state_handle, offset, &
-                 ens_size, var_type, masked)
+function get_val(lon_index, lat_index, var_id, cat, state_handle, ens_size, masked)
 
-! Returns the index in state vecture structure of a variable at a single level 
-! given the lat and lon indices. Used by lon_lat_interpolate only
+! Returns the ensemble values of variable var_id, category cat, at the
+! lon and lat indices. For 2D variables cat is ignored.
+! Used by lon_lat_interpolate only.
 ! 'masked' returns true if this is NOT a valid grid location (e.g. land)
- integer,             intent(in)  :: lon_index, lat_index, nlon, var_type
+ integer,             intent(in)  :: lon_index, lat_index, var_id, cat
  type(ensemble_type), intent(in)  :: state_handle
- integer(i8),         intent(in)  :: offset  ! index of the variable block
  integer,             intent(in)  :: ens_size
  logical,             intent(out) :: masked  ! T = land, F = ocean
 
@@ -1281,7 +1042,7 @@ function get_val(lon_index, lat_index, nlon, state_handle, offset, &
 if ( .not. module_initialized ) call static_init_model
 
 ! check for land and return if not valid water cell.
-if(is_dry_land(var_type, lon_index, lat_index)) then
+if(is_dry_land(get_kind_index(domain_id, var_id), lon_index, lat_index)) then
    masked = .true. ! cell is land
    get_val = MISSING_R8
    return
@@ -1289,11 +1050,7 @@ endif
 
 masked = .false.  ! cell is water
 
-!>@todo FIXME: this should call get_dart_vector_index() to convert from lat,lon,cat
-! to offset in the state vector.
-! this code assumes it knows the layout (lons varying most rapidly)
-! state index must be 8byte integer
-state_index = int(lat_index - 1,i8)*int(nlon,i8) + int(lon_index,i8) + int(offset-1,i8)
+state_index = get_dart_vector_index(lon_index, lat_index, cat, domain_id, var_id)
 
 ! this function gets the state vector value for each ensemble member
 get_val = get_state(state_index, state_handle) 
