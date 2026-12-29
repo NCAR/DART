@@ -119,16 +119,18 @@ prior inflation and the second controls the posterior inflation.
 |                              |                     | the names of the NetCDF files to open,    |
 |                              |                     | one per ensemble member, one per line.    |
 +------------------------------+---------------------+-------------------------------------------+
-| init_time_days               | integer             | If negative, use the initial days read    |
+| init_time_days               | integer             | If negative, read both days and seconds   |
 |                              |                     | from the state data restart file.         |
-|                              |                     | If positive, override the initial days    |
-|                              |                     | read from state data restart files.       |
+|                              |                     | If zero or positive, set both from the    |
+|                              |                     | namelist. Default: 0.                     |
 |                              |                     | Days since 1 Jan 1601.                    |
 +------------------------------+---------------------+-------------------------------------------+
-| init_time_seconds            | integer             | If negative use the initial seconds read  |
-|                              |                     | from the state data restart file.         |
-|                              |                     | If positive, override the initial seconds |
-|                              |                     | read from state data restart files.       |
+| init_time_seconds            | integer             | Used only when ``init_time_days`` is      |
+|                              |                     | zero or positive; must be nonnegative.    |
+|                              |                     | If ``init_time_days`` is negative, this   |
+|                              |                     | value is ignored. Default: 0.             |
+|                              |                     | If only seconds are specified, days       |
+|                              |                     | default to 0, not the restart days.       |
 |                              |                     | Seconds since midnight.                   |
 +------------------------------+---------------------+-------------------------------------------+
 | perturb_from_single_instance | logical             | ``.true.`` means perturb a single state   |

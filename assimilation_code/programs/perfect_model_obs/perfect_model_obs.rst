@@ -76,13 +76,24 @@ namelist.
    |                                       | dimension(MAX_NUM_DOMS)               | file must be a text file containing   |
    |                                       |                                       | the names of the NetCDF file to open. |
    +---------------------------------------+---------------------------------------+---------------------------------------+
-   | init_time_days                        | integer                               | If negative, don't use. If            |
-   |                                       |                                       | non-negative, override the initial    |
-   |                                       |                                       | data time read from restart file.     |
+   | init_time_days                        | integer                               | When reading the input state from a   |
+   |                                       |                                       | file, a negative value means both     |
+   |                                       |                                       | days and seconds come from the        |
+   |                                       |                                       | restart file. If zero or positive,    |
+   |                                       |                                       | both come from the namelist. When the |
+   |                                       |                                       | model provides the input state, its   |
+   |                                       |                                       | ``init_time`` routine supplies the    |
+   |                                       |                                       | initial time. Default: 0.             |
    +---------------------------------------+---------------------------------------+---------------------------------------+
-   | init_time_seconds                     | integer                               | If negative don't use. If             |
-   |                                       |                                       | non-negative, override the initial    |
-   |                                       |                                       | data time read from restart file.     |
+   | init_time_seconds                     | integer                               | Must be nonnegative when              |
+   |                                       |                                       | ``init_time_days`` is zero or         |
+   |                                       |                                       | positive. When reading the input      |
+   |                                       |                                       | state from a file, this value is used |
+   |                                       |                                       | only when ``init_time_days`` is zero  |
+   |                                       |                                       | or positive; otherwise it is ignored. |
+   |                                       |                                       | Default: 0. If only seconds are       |
+   |                                       |                                       | specified, days default to 0, not the |
+   |                                       |                                       | restart days.                         |
    +---------------------------------------+---------------------------------------+---------------------------------------+
    | output_interval                       | integer                               | Output state and observation          |
    |                                       |                                       | diagnostics every nth assimilation    |
