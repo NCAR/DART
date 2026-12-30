@@ -3755,11 +3755,12 @@ function cell_next_to_boundary_edge(edgeid)
 integer,  intent(in)  :: edgeid
 logical               :: cell_next_to_boundary_edge
 
+cell_next_to_boundary_edge = .false.
 if (global_grid .or. .not. allocated(bdyMaskEdge)) return
 
-cell_next_to_boundary_edge = .false.
-cell_next_to_boundary_edge = on_boundary_cell(cellsOnEdge(1,edgeid))
-cell_next_to_boundary_edge = on_boundary_cell(cellsOnEdge(2,edgeid))
+cell_next_to_boundary_edge = &
+   on_boundary_cell(cellsOnEdge(1,edgeid)) .or. & 
+   on_boundary_cell(cellsOnEdge(2,edgeid))
    
 end function cell_next_to_boundary_edge
 
