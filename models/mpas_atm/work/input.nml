@@ -222,9 +222,7 @@
 &update_bc_nml
   update_analysis_file_list = 'filter_in.txt'
   update_boundary_file_list = 'boundary_inout.txt'
-  lbc_update_from_reconstructed_winds = .false.
-  lbc_update_winds_from_increments    = .false.
-  debug = 0
+  mpas_lbc_variables = 'lbc_qc', 'lbc_qr', 'lbc_qv', 'lbc_rho', 'lbc_theta', 'lbc_u', 'lbc_w'
 /
 
 &utilities_nml
