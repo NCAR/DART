@@ -304,6 +304,7 @@ References
    guide/controlling-files-output
    guide/vertical-conversion
    guide/running-with-high-res-models
+   guide/xmodel
    assimilation_code/programs/readme
 
 .. toctree::

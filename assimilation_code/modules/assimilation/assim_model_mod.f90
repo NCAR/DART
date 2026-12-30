@@ -26,7 +26,8 @@ use     model_mod, only : get_model_size, static_init_model, get_state_meta_data
                           pert_model_copies, get_close_obs, get_close_state,       &
                           convert_vertical_obs, convert_vertical_state,            &
                           interpolate => model_interpolate,                        &
-                          read_model_time, write_model_time, &
+                          read_model_time,                                         &
+                          model_write_model_time => write_model_time,              &
                           nc_write_model_atts
 
 implicit none
@@ -136,6 +137,23 @@ subroutine end_assim_model()
 call end_model()
 
 end subroutine end_assim_model
+
+!-------------------------------------------------------------------
+! Write the model time to an open netCDF file.
+!
+! dom_id is not used here. It is part of the interface so that the
+! multi-model assim_model_mod (models/xmodel) can route the call to
+! the model that owns the domain.
+
+subroutine write_model_time(ncid, dart_time, dom_id)
+
+integer,         intent(in) :: ncid
+type(time_type), intent(in) :: dart_time
+integer,         intent(in) :: dom_id
+
+call model_write_model_time(ncid, dart_time)
+
+end subroutine write_model_time
 
 !
 !===================================================================
