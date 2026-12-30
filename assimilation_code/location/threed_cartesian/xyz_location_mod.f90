@@ -162,34 +162,17 @@ integer, optional,       intent(in) :: type1, kind2
 real(r8)                            :: xyz_get_dist
 
 real(r8) :: x_dif, y_dif, z_dif
-real(r8) :: mag1, mag2, norm
 
 if ( .not. module_initialized ) call initialize_module
 
-if (line_of_sight_distance) then
-
-   ! straight line in 3d space
+! This module is only used to find a single closest point
+! To do that, it only needs a 'distance' metric that is properly ordered
+! Cheapest way to do this is to just take the square of the cartesian distance
+! No need to do spherical distance or to take the square root to get the actual distance
 x_dif = loc1%x - loc2%x
 y_dif = loc1%y - loc2%y
 z_dif = loc1%z - loc2%z
-
-xyz_get_dist = sqrt(x_dif * x_dif + y_dif * y_dif + z_dif * z_dif)
-
-   !print *, 'los dist: ', xyz_get_dist
-
-else
-
-   ! great circle distance
-   mag1 = sqrt(loc1%x * loc1%x + loc1%y * loc1%y + loc1%z * loc1%z)
-   mag2 = sqrt(loc2%x * loc2%x + loc2%y * loc2%y + loc2%z * loc2%z)
-   norm = (loc1%x*loc2%x + loc1%y*loc2%y + loc1%z*loc2%z) / (mag1 * mag2)
-
-   xyz_get_dist = sphere_radius * acos(norm)
-
-   !print *, 'mag1, 2, norm, acos, radius: ', mag1, mag2, norm, acos(norm), sphere_radius
-   !print *, ' gc dist: ', xyz_get_dist
-
-endif
+xyz_get_dist = x_dif * x_dif + y_dif * y_dif + z_dif * z_dif
 
 end function xyz_get_dist
 

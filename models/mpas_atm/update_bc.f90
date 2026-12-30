@@ -25,174 +25,273 @@ use    utilities_mod, only : initialize_utilities, finalize_utilities, &
                              find_namelist_in_file, check_namelist_read, &
                              logfileunit, open_file, close_file, &
                              get_next_filename, E_ERR, error_handler
-use time_manager_mod, only : time_type, print_time, print_date, operator(-), &
-                             get_time, get_date, operator(/=)
-use direct_netcdf_mod,only : read_transpose, read_variables
-use        model_mod, only : static_init_model, statevector_to_analysis_file, &
-                             get_model_size, get_init_template_filename,      &
-                             get_analysis_time, statevector_to_boundary_file, &
-                             print_variable_ranges, &  ! , get_num_vars
-                             set_lbc_variables, force_u_into_state
-use state_structure_mod, only : get_num_variables, get_domain_size
-
+use time_manager_mod, only : time_type, print_time, print_date, operator(/=)
+use        model_mod, only : static_init_model, &
+                             get_analysis_time, &
+                             uv_increments_cell_to_edges, &
+                             uv_field_cell_to_edges, &
+                             get_analysis_weight, &
+                             on_boundary_edge, &
+                             cell_next_to_boundary_edge, &
+                             get_grid_dims
+                             
 use netcdf_utilities_mod, only : nc_open_file_readonly, &
                                  nc_open_file_readwrite, &
                                  nc_get_dimension_size,   &
-                                 nc_close_file
-
-use netcdf
+                                 nc_close_file, &
+                                 NF90_MAX_NAME, &
+                                 nc_get_variable, nc_put_variable, &
+                                 nc_get_variable_size, nc_dimension_exists
 
 implicit none
 
-! version controlled file description for error handling, do not edit
 character(len=*), parameter :: source   = 'models/mpas_atm/update_bc.f90'
-character(len=*), parameter :: revision = ''
-character(len=*), parameter :: revdate  = ''
+
+integer, parameter  :: max_lbc_variables = 80
 
 !------------------------------------------------------------------
 ! The namelist variables
 !------------------------------------------------------------------
-
 character(len=256)  :: update_analysis_file_list = 'filter_in.txt'
 character(len=256)  :: update_boundary_file_list = 'boundary_inout.txt'
-integer             :: debug = 0
-logical             :: lbc_update_from_reconstructed_winds = .true.
-logical             :: lbc_update_winds_from_increments    = .true.
+character(len=NF90_MAX_NAME) :: mpas_lbc_variables(max_lbc_variables) = ' '
 
-
-namelist /update_bc_nml/ update_analysis_file_list, update_boundary_file_list, debug, &
-                         lbc_update_from_reconstructed_winds, lbc_update_winds_from_increments
+namelist /update_bc_nml/ update_analysis_file_list, update_boundary_file_list, &
+                         mpas_lbc_variables
 
 !----------------------------------------------------------------------
+
+! The following options are not currently supported
+! These two logicals could go back in the namelist if they were added
+logical             :: lbc_update_from_reconstructed_winds = .false.
+logical             :: lbc_update_winds_from_increments    = .false.
+
+
 character (len=256)   :: next_infile, next_outfile
-character (len=256)   :: bdy_template_filename
-character (len=256)   :: static_filename
-character (len=512)   :: string1
-integer               :: iunit, io, x_size, nanlvars, nbdyvars
-integer               :: d1size, d2size
-integer               :: ncAnlID, ncBdyID, istatus
+character (len=512)   :: string1, string2
+integer               :: iunit, io
+integer               :: ncAnlID, ncBdyID
 integer               :: filenum
-real(r8), allocatable :: statevector(:)
 type(time_type)       :: model_time
 type(time_type)       :: state_time
-integer :: nCellsA      = -1  ! Total number of cells  in ncAnlID
-integer :: nCellsB      = -1  ! Total number of cells  in ncBdyID
-integer :: nVertLevelsA = -1  ! Total number of levels in ncAnlID
-integer :: nVertLevelsB = -1  ! Total number of levels in ncBdyID
+integer               :: file_dims(3) ! File (nVertLevels, nEdges | nCells, Time)
+integer               :: file_dimlens(3)
+integer :: nCellsA, nCellsB, nVertLevelsA, nVertLevelsB ,nEdgesA, nEdgesB
+
+integer :: nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels
+
+integer :: cellid, edgeid, i, my_nVertLevels
+
+! Reconstructed winds are not currently supported
+logical, parameter :: lbc_file_has_reconstructed_winds = .false. 
+real(r8), allocatable, dimension(:,:) :: lbc_u, lbc_ucell, lbc_vcell, inc_lbc_ucell, inc_lbc_vcell
+real(r8), allocatable, dimension(:,:) :: old_lbc_ucell, old_lbc_vcell, delta_u
+real(r8), allocatable, dimension(:,:) :: a_var_data, b_var_data
+real(r8) :: weight
+
+
+character(len=NF90_MAX_NAME) :: bvarname, avarname
+
+logical                      :: has_nEdges
 !----------------------------------------------------------------------
 
-call initialize_utilities(progname='update_bc')
+call initialize_utilities(progname=source)
 
 ! Read the namelist to get the input filename. 
-
 call find_namelist_in_file("input.nml", "update_bc_nml", iunit)
 read(iunit, nml = update_bc_nml, iostat = io)
 call check_namelist_read(iunit, io, "update_bc_nml")
 
-!----------------------------------------------------------------------
-! Call model_mod:static_init_model() which reads the model namelists
-! to set grid sizes, etc.
-!----------------------------------------------------------------------
-
-! get the first member file to use as a template
-bdy_template_filename = get_next_filename(update_boundary_file_list, 1)
-
-! Note that force_u_into_state should be called before static_init_model, which is unusual.
-call force_u_into_state()
-call set_lbc_variables(bdy_template_filename)
-
 call static_init_model()
-call get_init_template_filename(static_filename)
+call get_grid_dims(nCells, nVertices, nEdges, nVertLevels, vertexDegree, nSoilLevels)
 
-x_size = get_model_size()
-allocate(statevector(x_size))
-
-! use get_num_variables() after setting the domains
-! separate number for analysis file, boundary file
-nanlvars = get_num_variables(1)
-nbdyvars = get_num_variables(2)
-
-write(*,*)
-write(*,*) 'update_bc: Updating ',nbdyvars,' variables'
-
-!----------------------------------------------------------------------
 ! Reads lists of input mpas (prior) and filter (analysis) files 
-!----------------------------------------------------------------------
+!HK: Can gain parallelism by having program do a single file, script runs many instances
 filenum = 1
-fileloop: do        ! until out of files
+fileloop: do        ! until out of files  
 
-  ! get a file name from the list, one at a time.
-  next_infile  = get_next_filename(update_analysis_file_list, filenum)
-  next_outfile = get_next_filename(update_boundary_file_list, filenum)
-  if (next_infile == '' .or. next_outfile == '') exit fileloop
+   ! get a file name from the list, one at a time.
+   next_infile  = get_next_filename(update_analysis_file_list, filenum)
+   next_outfile = get_next_filename(update_boundary_file_list, filenum)
+   if (next_infile == '' .or. next_outfile == '') exit fileloop
 
-  !----------------------------------------------------------------------
-  ! Reads input lbc (prior) and filter (analysis) files 
-  !----------------------------------------------------------------------
+   ! Reads the analysis file and the prior lbc file
+   ncAnlID = nc_open_file_readonly(next_infile,  'update_bc - open readonly') 
+   ncBdyID = nc_open_file_readwrite(next_outfile, 'update_bc - open readwrite')
 
-  ncAnlID = nc_open_file_readonly(next_infile,  'update_bc - open readonly')
-  ncBdyID = nc_open_file_readwrite(next_outfile, 'update_bc - open readwrite')
+   ! Read the model time and make sure it is consistent with DART time
+   state_time = get_analysis_time(ncAnlID, next_infile)
+   model_time = get_analysis_time(ncBdyID, next_outfile)
+   call print_time(state_time,'DART current time')
+   call print_time(model_time,'mpas current time')
 
-  !----------------------------------------------------------------------
-  ! Read the model time
-  !----------------------------------------------------------------------
-  model_time = get_analysis_time(ncBdyID, next_outfile)
-  state_time = get_analysis_time(ncAnlID, next_infile)
-  call print_time(state_time,'DART current time')
-  call print_time(model_time,'mpas current time')
+   if ( model_time /= state_time ) then
+      call print_time(state_time,'DART current time',logfileunit)
+      call print_time(model_time,'mpas current time',logfileunit)
+      write(string1,*) trim(next_infile),' current time must equal model time'
+      call error_handler(E_ERR,source,string1,source)
+   endif
 
-  if ( model_time /= state_time ) then
-   call print_time(state_time,'DART current time',logfileunit)
-   call print_time(model_time,'mpas current time',logfileunit)
-   write(string1,*) trim(next_infile),' current time must equal model time'
-   call error_handler(E_ERR,'update_bc',string1,source,revision,revdate)
-  endif
+   ! See if nEdges is in the files
+   has_nEdges = nc_dimension_exists(ncAnlID, 'nEdges')
 
-  !----------------------------------------------------------------------
-  ! Check dimension size in both files
-  !----------------------------------------------------------------------
-  nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      'update_bc')        ! Ha
-  nCellsB      = nc_get_dimension_size(ncBdyID, 'nCells',      'update_bc')        ! Ha
-  nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', 'update_bc')        ! Ha
-  nVertLevelsB = nc_get_dimension_size(ncBdyID, 'nVertLevels', 'update_bc')        ! Ha
-  print*,'nCells, nVertLevels:', nCellsA, nVertLevelsA,' in ',trim(next_infile)    ! Ha
+   ! Check dimension size in both files
+   nCellsA      = nc_get_dimension_size(ncAnlID, 'nCells',      source)
+   nCellsB      = nc_get_dimension_size(ncBdyID, 'nCells',      source)
+   nVertLevelsA = nc_get_dimension_size(ncAnlID, 'nVertLevels', source)
+   nVertLevelsB = nc_get_dimension_size(ncBdyID, 'nVertLevels', source)
+   if(has_nEdges) then
+      nEdgesA      = nc_get_dimension_size(ncAnlID, 'nEdges',      source)
+      nEdgesB      = nc_get_dimension_size(ncBdyID, 'nEdges',      source)
+   endif
+ 
+   ! Confirm number of cells, levels and edges is the same in the template and input files 
+   if(nCellsA /= nCells .or. nVertLevelsA /= nVertLevels .or. &
+      nCellsB /= nCells .or. nVertLevelsB /= nVertLevels) then  
+      write(string1,*) 'Domain size mismatches in nCells or nVertLevels'
+      call error_handler(E_ERR,'update_bc',string1,source)
+   endif
 
-  if((nCellsA /= nCellsB) .or. (nVertLevelsA /= nVertLevelsB)) then  ! Ha
-     print*,'nCells, nVertLevels:', nCellsB, nVertLevelsB,' in ',trim(next_outfile)
-     write(string1,*) 'Domain size mismatches'
-     call error_handler(E_ERR,'update_bc',string1,source,revision,revdate)
-  endif
+   ! Confirm number of edges is the same in the template and input files 
+   if(has_nEdges) then
+      if(nEdgesA /= nEdges .or. nEdgesB /= nEdges) then
+         write(string1,*) 'Domain size mismatches in nEdges'
+         call error_handler(E_ERR,'update_bc',string1,source)
+      endif
+   endif
 
-  !----------------------------------------------------------------------
-  ! Read analysis state vector (assuming to be available at the model time)
-  !----------------------------------------------------------------------
-  d1size = get_domain_size(1)
-  d2size = get_domain_size(2)
+   ! Following block currently not supported --------------------
+   if (lbc_update_from_reconstructed_winds) then ! save a copy of the reconstruced cell winds 
+      
+      if (.not. lbc_file_has_reconstructed_winds) then
+         write(string1, *) 'Cannot update edge winds from increments because the boundary file does not contain the reconstructed winds (lbc_ur, lbc_vr)'
+         write(string2, *) 'lbc_update_winds_from_increments should be .false.'
+         call error_handler(E_ERR,'update_bc',string1,&
+                            source, text2=string2)
+      endif
 
-  call read_variables(ncAnlID, statevector(1:d1size), 1, nanlvars, domain=1)
-  call read_variables(ncBdyID, statevector(d1size+1:d1size+d2size), 1, nbdyvars, domain=2)
+      allocate(old_lbc_ucell(nVertLevels, nCells), old_lbc_vcell(nVertLevels, nCells))
 
-  !----------------------------------------------------------------------
-  ! update the current model state vector
-  !----------------------------------------------------------------------
-  write(*,*) 'Updating boundary variables in ',trim(next_outfile)
-  call statevector_to_boundary_file(statevector, ncBdyID, ncAnlID, &
-       lbc_update_from_reconstructed_winds, lbc_update_winds_from_increments, debug)
+      call nc_get_variable(ncBdyID, 'uReconstructZonal', old_lbc_ucell)
+      call nc_get_variable(ncBdyID, 'uReconstructMeridional', old_lbc_vcell)
+   endif
+   ! Preceding block currently not supported --------------------
 
-  !----------------------------------------------------------------------
-  ! Log what we think we're doing, and exit.
-  !----------------------------------------------------------------------
+   ! Update variables except 'u' from the analysis
+   VARLOOP: do i = 1, max_lbc_variables
+      if(len_trim(mpas_lbc_variables(i)) == 0) exit VARLOOP
+      bvarname = mpas_lbc_variables(i)
+      ! The input analysis file needs to strip off the "lbc_" from the field name
+      avarname = trim(bvarname(5:)) !corresponding field in analysis domain
 
+      ! Edge normal winds are handled below
+      if (bvarname == 'lbc_u') cycle VARLOOP
+
+      ! Get the number of vertical levels for this (nVertLevels or nVertLevels + 1)
+      call nc_get_variable_size(ncBdyid, mpas_lbc_variables(i), file_dimlens)
+      my_nVertLevels = file_dimlens(1)
+
+      ! This is not currently supported
+      ! reconstructed cell-center winds have different names in the lbc file.
+      if (bvarname == 'lbc_ur') avarname = 'uReconstructZonal'
+      if (bvarname == 'lbc_vr') avarname = 'uReconstructMeridional'    
+
+      ! Allocate the space for this variable
+      allocate(a_var_data(my_nVertLevels, nCells), b_var_data(my_nVertLevels, nCells))
+
+      call nc_get_variable(ncAnlID, avarname, a_var_data)
+      call nc_get_variable(ncBdyID, bvarname, b_var_data)
+      
+      ! Blend analysis and boundary regions 
+      CELLS: do cellid = 1, nCells
+         weight = get_analysis_weight(cellid)
+         b_var_data(:, cellid) = (1.0_r8 - weight) * b_var_data(:, cellid) + &
+            weight * a_var_data(:, cellid)
+      enddo CELLS
+
+      ! Write the updated lbc variable data 
+      call nc_put_variable(ncBdyID, bvarname, b_var_data)
+
+      deallocate(a_var_data, b_var_data)
+   enddo VARLOOP
+
+   ! Deal with u edge winds: This is the only method currently supported
+   if (.not. lbc_update_from_reconstructed_winds) then  ! update u edge winds directly
+      ! Get the number of levels for this variable
+      call nc_get_variable_size(ncBdyid, 'lbc_u', file_dimlens)
+      my_nVertLevels = file_dimlens(1)
+
+      allocate(a_var_data(my_nVertLevels, nEdges), b_var_data(my_nVertLevels, nEdges))
+
+      call nc_get_variable(ncAnlID, 'u', a_var_data)      ! analysis edge winds
+      call nc_get_variable(ncBdyID, 'lbc_u', b_var_data)  ! prior edge winds in the lbc file
+       
+      ! Blend analysis and boundary regions 
+      EDGES: do edgeid = 1, nEdges
+         weight = get_analysis_weight(edgeid, .false.) 
+         b_var_data(:, edgeid) = (1.0_r8 - weight) * b_var_data(:,edgeid) + &
+            weight * a_var_data(:,edgeid)
+      enddo EDGES
+  
+      call nc_put_variable(ncBdyID, 'lbc_u', b_var_data)
+
+      deallocate(a_var_data, b_var_data)
+
+   ! This is not currently supported
+   else ! update u edge winds from reconstructed winds
+
+      allocate(        lbc_u(nVertLevels, nEdges),lbc_ucell(nVertLevels, nCells), &
+         lbc_vcell(nVertLevels, nCells))
+  
+      call nc_get_variable(ncBdyID, 'lbc_ur', lbc_ucell)  ! already blended in VARLOOP
+      call nc_get_variable(ncBdyID, 'lbc_vr', lbc_vcell)  ! already blended in VARLOOP
+  
+      if (lbc_update_winds_from_increments) then
+         call nc_get_variable(ncBdyID, 'lbc_u', lbc_u)  ! not blended
+         allocate(inc_lbc_ucell(nVertLevels, nCells), inc_lbc_vcell(nVertLevels, nCells), &
+            delta_u(nVertLevels, nEdges))
+
+         inc_lbc_ucell = lbc_ucell - old_lbc_ucell 
+         inc_lbc_vcell = lbc_vcell - old_lbc_vcell 
+   
+         delta_u =  uv_increments_cell_to_edges(inc_lbc_ucell, inc_lbc_vcell)
+  
+         IEDGE: do edgeid = 1, nEdges
+
+            ! Soyoung: Add the blended u increments back to lbc_u in the boundary zone.
+            !          We should not change the analysis u in the interior domain, but
+            !          We should also check bdyMaskCell for the two adjacent cells as
+            !          bdyMaskEdge is assigned with the lower mask value between the two
+            !          cells.
+            ! Ex) An edge between cell1 (w/ bdyMaskCell = 0) and cell2 (w/ bdyMaskCell = 1)
+            ! has bdyMaskEdge = 0. In this case, even if bdyMaskEdge of the edge is zero,
+            ! cell2 has been updated in the CELLS loop above, so the edge has to be updated.
+   
+            if (.not. on_boundary_edge(edgeid) .and. .not. cell_next_to_boundary_edge(edgeid)) cycle IEDGE
+  
+            lbc_u(:,edgeid) = lbc_u(:,edgeid) + delta_u(:,edgeid)
+  
+         enddo IEDGE
+  
+         call nc_put_variable(ncBdyID, 'lbc_u', lbc_u)
+         deallocate(old_lbc_ucell, old_lbc_vcell, inc_lbc_ucell,inc_lbc_vcell, delta_u)    
+
+      else ! just replace, no increments
+
+        call uv_field_cell_to_edges(lbc_ucell, lbc_vcell, lbc_u)
+        call nc_put_variable(ncBdyID, 'lbc_u', lbc_u) 
+
+      endif
+
+   endif    
+    
   call print_date( model_time,'update_bc:model date')
   call print_time( model_time,'update_bc:model time')
   call print_date( model_time,'update_bc:model date',logfileunit)
   call print_time( model_time,'update_bc:model time',logfileunit)
 
-  ! Because the files were open with the nc_open_file...() routines,
-  ! it is not necessary to supply the filenames for error msg purposes.
-
-  call nc_close_file(ncAnlID,'update_bc')
-  call nc_close_file(ncBdyID,'update_bc')
+  call nc_close_file(ncAnlID, source)
+  call nc_close_file(ncBdyID, source)
 
   filenum = filenum + 1
 

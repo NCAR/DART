@@ -119,7 +119,8 @@ public :: read_transpose,            &
           write_single_file,         &
           write_augmented_state,     &
           read_variables,            &
-          nc_get_num_times
+          nc_get_num_times,          &
+          clamp_variable
 
 character(len=*), parameter :: source = 'direct_netcdf_mod.f90'
 
