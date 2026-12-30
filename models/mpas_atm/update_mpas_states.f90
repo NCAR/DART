@@ -67,7 +67,6 @@ integer               :: filenum, i
 real(r8), allocatable :: variable(:)
 type(time_type)       :: model_time
 type(time_type)       :: state_time
-integer               :: file_dims(3) ! File (nVertLevels, nEdges | nCells, Time)
 integer               :: file_dimlens(3) 
 integer               :: dims(2) ! State (nVertLevels, nEdges | nCells)
 integer               :: dimlens(2) 

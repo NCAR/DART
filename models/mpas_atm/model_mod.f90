@@ -22,19 +22,16 @@ module model_mod
 ! in the boundary layers.  Pay close attention to which internal routines are used
 ! by each to make sure the intended actions are what happens.
 
-use        types_mod, only : r4, r8, i8, digits12, SECPERDAY, MISSING_R8,      &
-                             rad2deg, deg2rad, PI, MISSING_I, obstypelength,   &
+use        types_mod, only : r8, i8, digits12, MISSING_R8,               &
+                             rad2deg, deg2rad, MISSING_I, obstypelength, &
                              vtablenamelength
 
-use time_manager_mod, only : time_type, set_time, set_date, get_date, get_time,&
-                             print_time, print_date, set_calendar_type,        &
-                             operator(*),  operator(+), operator(-),           &
-                             operator(>),  operator(<), operator(/),           &
-                             operator(/=), operator(<=)
+use time_manager_mod, only : time_type, set_time, set_date, get_date, get_time, &
+                             set_calendar_type
 
 use     location_mod, only : location_type, get_dist, query_location,          &
                              get_close_type, set_location, get_location,       &
-                             write_location, vertical_localization_on,         &
+                             vertical_localization_on,                         &
                              VERTISUNDEF, VERTISSURFACE, VERTISLEVEL,          &
                              VERTISPRESSURE, VERTISHEIGHT, VERTISSCALEHEIGHT,  &
                              loc_get_close_obs => get_close_obs,               &
@@ -51,26 +48,22 @@ use netcdf_utilities_mod, only : nc_add_global_attribute, nc_synchronize_file, &
                                  nc_get_dimension_size, nc_variable_exists, nc_dimension_exists, &
                                  nc_define_integer_variable
 
-use location_io_mod,      only :  nc_write_location_atts, nc_write_location
-
 use default_model_mod,     only : nc_write_model_vars, adv_1step,          &
                                   init_time => fail_init_time,             &
                                   init_conditions => fail_init_conditions
 
-use xyz_location_mod, only : xyz_location_type, xyz_set_location, xyz_get_location,         &
+use xyz_location_mod, only : xyz_location_type, xyz_set_location,                           &
                              xyz_get_close_type, xyz_get_close_init, xyz_get_close_destroy, &
-                             xyz_find_nearest, xyz_use_great_circle_dist
+                             xyz_find_nearest
 
-use    utilities_mod, only : error_handler, get_unit,         &
-                             E_ERR, E_WARN, E_MSG, E_ALLMSG, logfileunit,      &
-                             to_upper, nmlfileunit,                 &
+use    utilities_mod, only : error_handler,                                    &
+                             E_ERR, E_MSG,                                     &
+                             to_upper, nmlfileunit,                            &
                              find_namelist_in_file, check_namelist_read,       &
-                             open_file, file_exist, find_textfile_dims,        &
-                             file_to_text, close_file, do_nml_file,            &
-                             do_nml_term, scalar
+                             file_exist,                                       &
+                             do_nml_file, do_nml_term
 
 use     obs_kind_mod, only : get_index_for_quantity,       &
-                             get_name_for_quantity,        &
                              get_quantity_for_type_of_obs, &
                              QTY_SURFACE_ELEVATION,        &
                              QTY_SURFACE_PRESSURE,         &
@@ -94,7 +87,6 @@ use     obs_kind_mod, only : get_index_for_quantity,       &
                              QTY_GRAUPEL_MIXING_RATIO,     &
                              QTY_SPECIFIC_HUMIDITY,        &
                              QTY_GEOPOTENTIAL_HEIGHT,      &
-                             QTY_PRECIPITABLE_WATER,       &
                              QTY_SKIN_TEMPERATURE,         &  ! for rttov
                              QTY_SURFACE_TYPE,             &  ! for rttov
                              QTY_CLOUD_FRACTION               ! for rttov
@@ -109,11 +101,11 @@ use distributed_state_mod, only : get_state, get_state_array
 
 use netcdf
 
-use state_structure_mod, only :  add_domain, get_model_variable_indices, &
-                                 get_index_start, get_index_end, &
+use state_structure_mod, only :  add_domain, get_model_variable_indices,                     &
+                                 get_index_start, get_index_end,                             &
                                  get_num_variables, get_domain_size, get_varid_from_varname, &
-                                 get_variable_name, get_num_dims, get_dim_lengths, &
-                                 get_dart_vector_index, get_num_varids_from_kind, &
+                                 get_num_dims,                                               &
+                                 get_dart_vector_index, get_num_varids_from_kind,            &
                                  get_dim_name, get_varid_from_kind, get_num_domains
 
 use get_reconstruct_mod, only : get_reconstruct_init, get_reconstruct
@@ -173,17 +165,13 @@ character(len=*), parameter :: source   = 'models/mpas_atm/model_mod.f90'
 integer, parameter :: GENERAL_ERROR = 1 ! general error
 integer, parameter :: CRITICAL_ERROR = 99 ! general error in case something terrible goes wrong
 integer, parameter :: VERTICAL_TOO_HIGH = 81 ! Vertical location too high
-integer, parameter :: VERTICAL_TOO_LOW = 80 ! Vertical location too low
 integer, parameter :: QTY_NOT_IN_STATE_VECTOR = 88 ! qty is not in the state vector
 integer, parameter :: TK_COMPUTATION_ERROR = 89 ! tk cannot be computed
 integer, parameter :: CELL_CENTER_NOT_FOUND = 11 ! Could not find the closest cell center that contains this lat/lon
 integer, parameter :: SURFACE_OBS_TOO_FAR = 12 ! Surface obs too far away from model elevation
 integer, parameter :: INTERPOLATION_MISSING_VALUE = 13 ! Missing value in interpolation
 integer, parameter :: TRIANGLE_CELL_CENTER_NOT_FOUND = 14 ! Could not find the other two cell centers of the triangle that contains this lat/lon
-integer, parameter :: TRIANGLE_CELL_CENTER_IN_BOUNDARY = 15 ! Cell centers of the triangle fall in the lateral boundary zone
-integer, parameter :: VERTICAL_VELOCITY_NOT_AVAIL = 16 ! Do not know how to do vertical velocity for now
 integer, parameter :: PRESSURE_COMPUTATION_ERROR = 17 ! Unable to compute pressure values
-integer, parameter :: ILLEGAL_ALTITUDE = 18
 integer, parameter :: RBF_U_COMPUTATION_ERROR = 19 ! could not compute u using RBF code
 integer, parameter :: INTERNAL_ERROR = 101 ! reached end of subroutine without finding an applicable case.
 integer, parameter :: REJECT_OBS_USER_PRESSURE_LEVEL = 201 ! Reject observation from user specified pressure level
@@ -229,7 +217,6 @@ integer :: anl_domid = -1
 !------------------------------------------------------------------------
 ! variables which are in the model_nml namelist
 character(len=256) :: init_template_filename = 'mpas_init.nc'
-character(len=256) :: bdy_template_filename = ''
 integer            :: vert_localization_coord = VERTISHEIGHT
 integer            :: assimilation_period_days = 0
 integer            :: assimilation_period_seconds = 21600
@@ -372,36 +359,14 @@ INTERFACE get_analysis_time
       MODULE PROCEDURE get_analysis_time_fname
 END INTERFACE
 
-!------------------------------------------------
-
-! The regular grid used for triangle interpolation divides the sphere into
-! a set of regularly spaced lon-lat boxes. The number of boxes in
-! longitude and latitude are set by num_reg_x and num_reg_y. Making the
-! number of regular boxes smaller decreases the computation required for
-! doing each interpolation but increases the static storage requirements
-! and the initialization computation (which seems to be pretty small).
-integer, parameter :: num_reg_x = 90, num_reg_y = 90
-
-! The max_reg_list_num controls the size of temporary storage used for
-! initializing the regular grid. Two arrays
-! of size num_reg_x*num_reg_y*max_reg_list_num are needed. The initialization
-! fails and returns an error if max_reg_list_num is too small. A value of
-! ??? is sufficient for ???
-integer, parameter :: max_reg_list_num = 100
-
 contains
 
 !------------------------------------------------------------------
 subroutine static_init_model()
 ! Called to do one time initialization of the model.
 
-integer, dimension(NF90_MAX_VAR_DIMS) :: dimIDs
-character(len=NF90_MAX_NAME)          :: varname,dimname
-character(len=obstypelength)       :: kind_string
-integer :: ncid, VarID, numdims, varsize, dimlen
-integer :: iunit, io, ivar, i
+integer :: ncid, iunit, io
 integer :: ss, dd, z1, m1
-integer :: nDimensions, nVariables, nAttributes, unlimitedDimID, TimeDimID
 integer :: nfields
 logical :: both
 real(r8) :: variable_bounds(MAX_STATE_VARIABLES, 2)
@@ -625,9 +590,8 @@ integer(i8),         intent(in)  :: index_in
 type(location_type), intent(out) :: location
 integer, optional,   intent(out) :: qty
 
-integer  :: index, i, j, k, dom_id, var_id, qty_local, vert, cell, level
+integer  :: i, j, k, dom_id, var_id, qty_local, vert, cell, level
 real(r8) :: lon, lat, height
-type(location_type) :: new_location
 
 if ( .not. module_initialized ) call static_init_model
 
@@ -712,10 +676,9 @@ integer,             intent(out) :: istatus(ens_size)
 
 
 type(location_type) :: location_tmp(ens_size)
-integer  :: ivar, obs_kind
 integer  :: tvars(3)
 integer  :: cellid
-logical  :: goodkind, surface_obs
+logical  :: surface_obs
 real(r8) :: lpres(ens_size), values(3, ens_size)
 real(r8) :: llv(3)    ! lon/lat/vert
 integer  :: e, verttype
@@ -1220,6 +1183,9 @@ integer  :: num_variables
 integer  :: i, j
 integer(i8), allocatable :: var_list(:)
 
+interf_provided = .false.
+return
+
 num_variables = get_num_variables(anl_domid)
 
 ! Get min and max of each variable in each domain
@@ -1294,7 +1260,7 @@ type(ensemble_type), optional, intent(in)  :: state_handle
 integer                :: ztypeout
 integer                :: t_ind, istatus(1), k
 integer                :: base_which, local_obs_which, base_qty
-real(r8), dimension(3) :: base_llv, local_obs_llv   ! lon/lat/vert
+real(r8), dimension(3) :: base_llv ! lon/lat/vert
 type(location_type)    :: local_obs_loc, location_arr(1)
 
 num_close = 0
@@ -1371,7 +1337,7 @@ type(ensemble_type), optional, intent(in)  :: state_handle
 integer                :: ztypeout
 integer                :: t_ind, istatus(1), k
 integer                :: base_which, local_obs_which, base_qty
-real(r8), dimension(3) :: base_llv, local_obs_llv   ! lon/lat/vert
+real(r8), dimension(3) :: base_llv ! lon/lat/vert
 type(location_type)    :: local_obs_loc, location_arr(1)
 
 num_close = 0
@@ -1963,7 +1929,6 @@ integer,             intent(out) :: istatus(ens_size)
 
 real(r8), dimension(3) :: llv, llv_new      ! lon/lat/vert
 real(r8), dimension(3, ens_size) :: values
-real(r8), dimension(ens_size)    :: tk
 type(location_type), dimension(ens_size) :: new_location
 integer :: ivars(1)
 integer :: e ! loop index
@@ -2557,7 +2522,7 @@ integer,     intent(out) :: vert_level
 integer,     intent(out) :: ndim
 
 integer  :: i, j, k ! Indices into variable (note k is not used in MPAS)
-integer  :: nzp, iloc, vloc, nnf
+integer  :: iloc, nnf
 
 call get_model_variable_indices(index_in, i, j, k, var_id=nnf)
 ndim = get_num_dims(anl_domid, nnf)
@@ -2689,7 +2654,6 @@ integer,             intent(out) :: ier(ens_size)
 real(r8) :: lat, lon, vert, llv(3)
 real(r8) :: vert_array(ens_size)
 integer     :: verttype, i
-integer     :: e
 integer  :: num_levs
 logical  :: edgy
 real(r8) :: vert_levels(nVertLevelsP1)
@@ -2829,8 +2793,7 @@ integer,     intent(out) :: lower(ens_size), upper(ens_size)
 real(r8),    intent(out) :: fract(ens_size) 
 integer,     intent(out) :: ier(ens_size)
 
-integer  :: i, ier2
-real(r8) :: pr
+integer  :: i
 real(r8) :: pressure(nbounds, ens_size)
 integer  ::  e
 integer  :: temp_ier(ens_size)
@@ -3078,12 +3041,11 @@ integer, optional,   intent(in)  :: this_cellid
 real(r8), dimension(3, ens_size) :: fract, fdata
 real(r8), dimension(ens_size) :: lowval, uppval
 real(r8)    :: weights(3)
-integer     :: c(3), nvert, k, i, nc
+integer     :: c(3), k, i, nc
 integer(i8) :: low_state_indx(ens_size), upp_state_indx(ens_size)
 integer     :: jdummy, kdummy
 integer     :: lower(3, ens_size), upper(3,ens_size)
-integer     :: e, e2, thislower, thisupper
-logical     :: did_member(ens_size)
+integer     :: e
 
 dval = MISSING_R8
 ier = QTY_NOT_IN_STATE_VECTOR
@@ -3322,7 +3284,7 @@ integer,             intent(out) :: ier(ens_size)
 ! max edges we currently use is ~50, but overestimate for now
 integer, parameter :: listsize = 200
 logical, parameter :: on_a_sphere = .true.
-integer     :: nedges, edgelist(listsize), i, j, nvert
+integer     :: nedges, edgelist(listsize), i, j
 real(r8)    :: xdata(listsize), ydata(listsize), zdata(listsize)
 real(r8)    :: edgenormals(3, listsize)
 real(r8)    :: veldata(listsize, ens_size)
@@ -3594,9 +3556,6 @@ enddo
 
 ! get 2nd arg from max dcEdge.
 call xyz_get_close_init(cc_gc, dxmax, nCells, cell_locs)
-
-if (.not. global_grid) &
-   call xyz_use_great_circle_dist(radius)
 
 end subroutine init_closest_center
 
@@ -4266,7 +4225,7 @@ real(r8), intent(in) :: lb
 real(r8), intent(in) :: ub
 real(r8)             :: extrapolate_level
 
-real(r8) :: thickness, fract
+real(r8) :: thickness
 
 thickness = ub - lb
 
@@ -4400,9 +4359,6 @@ real(r8), intent(in) :: meridional_wind(:,:)   ! v wind from filter
 real(r8), intent(inout):: uedge(:,:)           ! normal velocity on the edges
 
 integer, parameter :: R3 = 3
-real(r8) :: east(R3,nCells), north(R3,nCells)
-real(r8) :: lonCell_rad(nCells), latCell_rad(nCells)
-integer  :: iCell, iEdge, cell1, cell2
 
 if ( .not. module_initialized ) call static_init_model
 
@@ -4521,7 +4477,6 @@ real(r8), dimension(ens_size) :: theta_to_tk          ! sensible temperature [K]
 real(r8), dimension(ens_size) :: theta_m    ! potential temperature modified by qv
 real(r8), dimension(ens_size) :: exner      ! exner function
 real(r8), dimension(ens_size) :: qv_nonzero ! qv >= 0
-integer :: e
 
 qv_nonzero = max(qv,0.0_r8)
 theta_to_tk = missing_r8
@@ -4568,7 +4523,6 @@ integer,  dimension(ens_size), intent(inout):: istatus
 
 ! Local variables
 real(r8), dimension(ens_size) :: qv_nonzero
-integer   :: e
 
 pressure = missing_r8
 qv_nonzero = max(qv,0.0_r8)
