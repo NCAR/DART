@@ -831,7 +831,8 @@ select case (qty)
          where(expected_obs >= 0.0_r8)
             expected_obs = expected_obs / (1.0_r8 - expected_obs)
          else where
-            expected_obs = 1.0e-12_r8
+            ! If the obs value is negative, set it to a very small positive value
+            expected_obs = roundoff
          end where
 
       else
@@ -1182,9 +1183,6 @@ integer  :: copy
 integer  :: num_variables
 integer  :: i, j
 integer(i8), allocatable :: var_list(:)
-
-interf_provided = .false.
-return
 
 num_variables = get_num_variables(anl_domid)
 
