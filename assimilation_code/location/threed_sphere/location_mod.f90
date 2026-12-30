@@ -160,7 +160,7 @@ real(r8) :: my_acos(-ACOS_LIMIT:ACOS_LIMIT)
 real(r8), parameter :: EDGE_TOLERANCE = 100.0_r8 * epsilon(0.0_r8)
 
 ! Option for verification using exhaustive search
-logical :: COMPARE_TO_CORRECT = .false.    ! normally false
+logical, parameter :: COMPARE_TO_CORRECT = .false.    ! normally false
 
 !-----------------------------------------------------------------
 ! Namelist with default values
