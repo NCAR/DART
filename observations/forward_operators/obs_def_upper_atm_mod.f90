@@ -137,6 +137,7 @@ use     obs_kind_mod, only : QTY_ATOMIC_OXYGEN_MIXING_RATIO, &
                              QTY_ATOMIC_H_MIXING_RATIO, &
                              QTY_ION_O_MIXING_RATIO, &
                              QTY_MOLEC_OXYGEN_MIXING_RATIO, &
+                             QTY_HELIUM_MIXING_RATIO, &
                              QTY_TEMPERATURE, &
                              QTY_PRESSURE, &
                              QTY_DENSITY, &
@@ -166,11 +167,13 @@ character(len=32 ), parameter :: revision = "$Revision$"
 character(len=128), parameter :: revdate  = "$Date$"
 
 logical, save :: module_initialized = .false.
+logical, save :: warned_no_helium   = .false.
 
 real(r8), parameter :: N2_molar_mass = 28.0_r8
 real(r8), parameter :: O_molar_mass  = 16.0_r8
 real(r8), parameter :: O2_molar_mass = 32.0_r8
 real(r8), parameter :: H_molar_mass  =  1.0_r8
+real(r8), parameter :: He_molar_mass =  4.0_r8
 
 ! WACCM-X; put into common/types_mod.f90?
 real(r8), parameter :: kboltz = 1.380648E-23_r8    ! [N*m/K]
@@ -214,7 +217,7 @@ type(location_type), intent(in) :: location
 real(r8),           intent(out) :: obs_val(ens_size)
 integer,            intent(out) :: istatus(ens_size)
 
-real(r8) :: mmro1(ens_size), mmro2(ens_size) ! mass mixing ratio 
+real(r8) :: mmro1(ens_size), mmro2(ens_size), mmrhe(ens_size) ! mass mixing ratio 
 real(r8) :: mass_reciprocal(ens_size), pressure(ens_size), temperature(ens_size)
 integer  :: this_istatus(ens_size)
 logical  :: return_now
@@ -242,6 +245,23 @@ call interpolate(state_handle, ens_size, location, QTY_MOLEC_OXYGEN_MIXING_RATIO
 call track_status(ens_size, this_istatus, obs_val, istatus, return_now)
 if (return_now) return
 
+! TIEGCM >= 2.0 has Helium
+! If no ensemble member can supply it (HE is not in the state) mrhe is set to 0.0
+call interpolate(state_handle, ens_size, location, QTY_HELIUM_MIXING_RATIO, mmrhe, this_istatus)
+if (all(this_istatus /= 0)) then
+   mmrhe = 0.0_r8
+   if (.not. warned_no_helium) then
+      string1 = 'QTY_HELIUM_MIXING_RATIO not available; neutral density computed assuming no helium'
+      string2 = 'add helium (e.g. TIEGCM variable HE) to the state for an accurate density'
+      call error_handler(E_MSG, 'get_expected_upper_atm_density', string1, &
+                         source, revision, revdate, text2=string2)
+      warned_no_helium = .true.
+   endif
+else
+   call track_status(ens_size, this_istatus, obs_val, istatus, return_now)
+   if (return_now) return
+endif
+
 call interpolate(state_handle, ens_size, location, QTY_PRESSURE, pressure, this_istatus)
 call track_status(ens_size, this_istatus, obs_val, istatus, return_now)
 if (return_now) return
@@ -254,10 +274,11 @@ if (return_now) return
 ! density [Kg/m3] =  pressure [N/m2] * M [g/mol] / temperature [K] / R [N*m/K/kmol] 
 ! where M is the mean molar mass 
 ! 1/M = sum(wi/Mi) where wi are mass mixing fractions and Mi are individual molar masses
+! The remainder after O, O2 and He is assumed to be N2.
 
 where (istatus == 0) 
-   mass_reciprocal = mmro1/O_molar_mass + mmro2/O2_molar_mass + &
-                    (1.0_r8-mmro1-mmro2)/N2_molar_mass
+   mass_reciprocal = mmro1/O_molar_mass + mmro2/O2_molar_mass + mmrhe/He_molar_mass + &
+                    (1.0_r8-mmro1-mmro2-mmrhe)/N2_molar_mass
 
    obs_val = pressure / mass_reciprocal / temperature / universal_gas_constant 
 endwhere
